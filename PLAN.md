@@ -27,7 +27,7 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 
 | Cine | Branch | Fișiere | Ce urmează |
 |---|---|---|---|
-| **Victor**: backend | `victor` | `server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
+| **Victor**: backend | `victor` | `server.py`, `test_server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
 | **Frantu**: interfață | `frantu` | `web/index.html`, `web/camera.html` | dashboard frumos, butoane Auto / manual |
 | **Claudiu**: AI | `claudiu` | `ai/`, `requirements.txt` | `ai/face.py` (FACS), reglat `ai/director.py` |
 
@@ -36,8 +36,9 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 | Cerere | Ce face |
 |---|---|
 | `POST /frame?cam=1&level=0.05` (corp: JPEG) | telefonul trimite un cadru și volumul (RMS); răspuns: `{"command": null}` sau `{"command": "flip"}` |
-| `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40}]}` |
+| `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40, "conflict": false, "screen_time": 12.5}]}` (`conflict` = două telefoane pe același număr; `screen_time` = secunde live) |
 | `GET /frame/1.jpg` | ultimul cadru al camerei 1 |
+| `GET /live.jpg` | cadrul camerei live (pentru proiector) |
 | `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
 | `POST /command?cam=1&action=flip` | camera față / spate |
 
