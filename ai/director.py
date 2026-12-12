@@ -1,4 +1,4 @@
-"""Vocea fiecărei camere și scorul final (față + platou înainte de voce).
+"""Nivelurile audio pentru monitorizare și scorul vizual al regiei.
 
 Decizia de montaj e în montage.py; de aici ia doar pragurile.
 Test: python3 -m ai.director
@@ -36,25 +36,16 @@ def loudness(cam, level):
     raw = min(1.0, max(0.0, (20 * math.log10(levels[-1] / floor) - 6) / 24))
     # urcă repede, coboară încet, ca pauzele dintre cuvinte să nu conteze
     _smooth[cam] = old + (raw - old) * (0.5 if raw > old else 0.15)
-    scene.add_audio(cam, _heard[cam], level, _smooth[cam])
+    # Audio-ul este păstrat pentru monitorizare/export, nu pentru alegerea camerei.
     return _smooth[cam]
 
 
 def combine(cam, voice, face):
-    """Scorul camerei, 0..1. face = cât de interesant e cadrul (ai/face.py), None dacă nu rulează."""
+    """Scorul regiei este exclusiv vizual; voice rămâne doar telemetrie/export."""
     detailed = scene.score(cam, time.monotonic())
     if detailed is not None:
-        return detailed  # ai/scene.py: vorbire din sunet + gură (serverul trimite features)
-    if face is None:
-        return voice  # fără analiza imaginii rămâne doar vocea
-    now = time.monotonic()
-    mics = {c: _smooth.get(c, 0.0) for c, t in _heard.items() if now - t < NO_MIC}
-    # vocea arată unde e vorbitorul doar dacă avem cu ce compara: un singur microfon aude toată camera
-    if len(mics) < 2:
-        return face
-    loudest = max(mics.values())
-    voice = voice * voice / loudest if cam in mics and loudest > 0 else 0.0  # cel mai tare păstrează tot
-    return FACE_WEIGHT * face + (1 - FACE_WEIGHT) * voice
+        return detailed  # ai/scene.py: ritm facial, reacție și mișcare, fără audio
+    return face if face is not None else 0.0
 
 
 if __name__ == "__main__":
@@ -73,13 +64,13 @@ if __name__ == "__main__":
     # un singur microfon: vocea nu contează, decide imaginea
     assert combine(1, 0.9, 0.2) == 0.2
     assert combine(2, 0.0, 0.6) == 0.6
-    assert combine(3, 0.7, None) == 0.7            # fără analiza imaginii
-    # două microfoane: cel mai tare primește tot, celălalt mult mai puțin
+    assert combine(3, 0.7, None) == 0.0            # fără analiză facială, vocea nu decide
+    # Nivelul audio nu poate schimba scorul vizual.
     for _ in range(20):
         loudness(2, 0.01)
     for _ in range(10):
         quiet2 = loudness(2, 0.03)
     loud1 = loudness(1, 0.15)
-    assert combine(1, loud1, 0.5) > combine(2, quiet2, 0.5)
-    assert combine(1, loud1, 0.0) <= 1 - FACE_WEIGHT
+    assert combine(1, loud1, 0.5) == 0.5
+    assert combine(1, loud1, 0.0) == 0.0
     print("ok")

@@ -1,12 +1,7 @@
-"""Cine vorbește, cine reacționează și când e plictisitor. Rulează în procesul principal.
+"""Interes vizual: fețe, reacții și când cadrul devine plictisitor. Rulează în procesul principal.
 
-Leagă în timp trăsăturile fețelor (ai/face.py, din procesele de analiză) cu sunetul fiecărui telefon:
-  vorbește = 0.4·L + 0.4·S + 0.2·V
-  L = microfonul propriu e cel mai tare (doar prim-planurile; microfoanele aliniate în timp)
-  S = gura se mișcă în ritmul sunetului (corelație, gura vine cu 0-300 ms înaintea vocii)
-  V = ritmul gurii în banda silabelor (2-7 Hz) + articulație; căscatul și mestecatul nu contează
-Fără L (un singur microfon, cadru larg) sau fără sunet, ponderile rămase se rescalează.
-Surse: Chandrasekaran 2009 (2-7 Hz, 100-300 ms), Tao 2015 (VAD vizual), Stivers 2009 (pauze ~200 ms).
+Leagă în timp doar trăsăturile fețelor (ai/face.py): ritmul gurii, reacțiile și orientarea feței.
+Audio-ul este separat și merge numai către monitorizare, pistele de fundal și export.
 Test: python3 -m ai.scene
 """
 import math
@@ -24,7 +19,7 @@ RHYTHM_FULL = 0.03    # amplitudinea (RMS) gurii în banda silabelor care dă ri
 ARTIC_NOISE, ARTIC_FULL = 0.03, 0.2  # RMS-ul formelor gurii în banda silabelor: tremurul modelului / vorbire clară
 YAWN_OPEN, YAWN_TIME = 0.35, 0.8  # gură deschisă peste repaus atât de mult, atât de lung = căscat
 FRONT_OK, FRONT_ZERO = 30, 60     # grade: până la 30 contează tot, de la 60 deloc
-ON, OFF = 0.5, 0.35   # pragurile stării "vorbește"
+ON, OFF = 0.45, 0.28  # praguri vizuale; audio nu participă la starea "vorbește"
 ON_TIME, OFF_TIME = 0.3, 0.7      # pauzele dintre cuvinte (sub 0,7 s) nu opresc vorbirea
 DETECT_LAG = ON_TIME + 0.8        # vorbirea începe cu atât înainte s-o confirmăm (fereastra se umple)
 HOLD_SCORE = 0.6      # cât rămâne scorul celui care vorbește, în pauzele dintre cuvinte
@@ -162,24 +157,10 @@ def speaking(cam, entry, now, times, close_mics):
     elif chew:
         visual *= 0.3
 
-    points = _audio.get(source(cam, now), ())
-    sound = series([(t + _offsets.get(source(cam, now), 0.0), math.log10(max(1e-4, lvl))) for t, lvl, _ in points], times)
-    heard = sound is not None and max(v for _, _, v in list(points)[-RATE * 2:]) > 0.2
-    s = sync(mouth, sound) if heard else 0.0
-    loud = 0.0
-    if heard and cam in close_mics and len(close_mics) >= 2:
-        mine = voice_at(cam, now - LEAD)
-        loudest = max(voice_at(c, now - LEAD) for c in close_mics)
-        loud = mine * mine / loudest if loudest > 0 else 0.0
-
-    if heard and cam in close_mics and len(close_mics) >= 2:
-        p = 0.4 * loud + 0.4 * s + 0.2 * visual
-    elif heard:
-        p = (0.4 * s + 0.2 * visual) / 0.6
-    else:
-        p = visual
+    # Alegerea camerei este strict vizuală. Nu citim microfonul aici.
+    p = visual
     front = min(1.0, max(0.0, (FRONT_ZERO - abs(f["yaw"])) / (FRONT_ZERO - FRONT_OK)))
-    return p * front, {"L": loud, "S": s, "V": visual, "rhythm": rhythm, "artic": artic,
+    return p * front, {"L": 0.0, "S": 0.0, "V": visual, "rhythm": rhythm, "artic": artic,
                        "yawn": yawn, "chew": chew, "front": front}
 
 
@@ -320,7 +301,7 @@ if __name__ == "__main__":
         lambda t: {4: (envelope(t), 0.8)})
     s = snapshot()
     assert s["1:1"]["speaking"] and not s["2:2"]["speaking"], s
-    assert s["1:1"]["S"] > 0.5 and score(1) > score(2) + 0.3, s
+    assert s["1:1"]["V"] > s["2:2"]["V"] and score(1) > score(2) + 0.3, s
 
     # 2) căscat (gură deschisă mult, lin) și mestecat (1,5 Hz, fără articulație): nu vorbesc
     reset()
@@ -337,13 +318,13 @@ if __name__ == "__main__":
     s = snapshot()
     assert s["1:1"]["speaking"] and not s["2:2"]["speaking"], s
 
-    # 4) microfon pe fiecare prim-plan: cel mai tare + sincron câștigă, chiar dacă ambii mișcă gura
+    # 4) audio-ul nu schimbă alegerea: scorul rămâne vizual chiar dacă nivelele diferă
     reset()
     set_wide(4)
     run(4, lambda t: {1: [face(1, talk(t))], 2: [face(2, talk(t + 0.37, hz=2.7))]},
         lambda t: {1: (envelope(t), 0.9), 2: (envelope(t) / 4, 0.4)})
     s = snapshot()
-    assert s["1:1"]["L"] > s["2:2"]["L"] and score(1) > score(2), s
+    assert s["1:1"]["L"] == 0.0 and s["2:2"]["L"] == 0.0, s
 
     # 5) cadrul larg ghicit: 3 fețe mici; plictisitor după 5 s de nimic, cu 0,5 s păstrate la capete
     reset()
