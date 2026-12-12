@@ -51,5 +51,38 @@ assert server.profile == "low"
 server.adapt([80], 110.0)
 assert server.profile == "good"
 
+# export: XML valid, cu tăieturile în ordine
+from pathlib import Path
+from xml.dom.minidom import parseString
+import recorder
+
+xml = parseString(recorder.timeline_xml(Path("/tmp/x y"), [(0, 1), (20, 2), (30, 1)], 50))
+ends = [e.firstChild.data for e in xml.getElementsByTagName("end")]
+assert ends == ["20", "30", "50"] and len(xml.getElementsByTagName("pathurl")) == 2
+
+try:
+    import cv2
+    import numpy as np
+except ImportError:
+    print("înregistrarea netestată: lipsește OpenCV")
+else:
+    import tempfile
+    import time
+    import zipfile
+
+    jpeg = cv2.imencode(".jpg", np.full((640, 360, 3), 200, np.uint8))[1].tobytes()  # verticală
+    recorder.ROOT = Path(tempfile.mkdtemp())
+    rec = recorder.Recorder(lambda: (1, {1: jpeg}))
+    rec.start()
+    time.sleep(1.2)
+    done = rec.stop()
+    assert done["download"] and not done["error"], done
+    names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
+    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "program.mp4", "timeline.xml"]
+    video = cv2.VideoCapture(str(rec.folder / "program.mp4"))
+    assert video.get(cv2.CAP_PROP_FRAME_COUNT) >= 10 and video.read()[0]
+    code = int(video.get(cv2.CAP_PROP_FOURCC))
+    print("codec:", "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)))
+
 httpd.shutdown()
 print("ok")

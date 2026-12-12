@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Înregistrare și export</title>
+<style>
+  body { margin: 0 auto; max-width: 560px; padding: 24px; background: #111; color: #eee; font: 17px system-ui; }
+  button, a.button { display: inline-block; font: inherit; padding: 12px 20px; margin: 4px; border: 0; border-radius: 10px; background: #eee; color: #111; text-decoration: none; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<h2>Înregistrare și export</h2>
+<button id="start">● Înregistrează</button>
+<button id="stop">■ Oprește</button>
+<p id="status"></p>
+<p id="downloads" hidden>
+  <a class="button" href="/recording.zip">Pachet Premiere (.zip)</a>
+  <a class="button" href="/recording.mp4">Doar montajul (.mp4)</a>
+</p>
+<p>În Premiere: dezarhivați, apoi File → Import → <code>timeline.xml</code>. Înregistrarea nu are sunet.</p>
+<script>
+const $ = id => document.getElementById(id);
+
+function show(s) {
+  $('start').disabled = s.recording;
+  $('stop').disabled = !s.recording;
+  $('downloads').hidden = !s.download;
+  $('status').textContent = s.error ? 'Eroare: ' + s.error
+    : s.recording ? `Înregistrează… ${s.seconds} s`
+    : s.download ? `Gata: ${s.seconds} s` : 'Nimic înregistrat încă';
+}
+
+async function call(url, method) {
+  try { show(await (await fetch(url, { method })).json()); }
+  catch { $('status').textContent = 'Serverul nu răspunde'; }
+}
+$('start').onclick = () => call('/record?action=start', 'POST');
+$('stop').onclick = () => { $('status').textContent = 'Se salvează…'; call('/record?action=stop', 'POST'); };
+(async function poll() { await call('/record'); setTimeout(poll, 1000); })();
+</script>
+</body>
+</html>
