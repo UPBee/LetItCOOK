@@ -110,7 +110,31 @@ def alternative_clips(cuts, log, fps):
     return clips
 
 
-def premiere_xml(folder, title, cuts, log, fps, size):
+def audio_xml(folder, mix, cameras, total, fps, rate):
+    """Pistele de sunet: întâi mixul montajului (pornit), apoi câte una pe cameră (oprite, ca să nu facă ecou)."""
+    wanted = [("audio-mix", mix, "SUNET MONTAJ", True)]
+    wanted += [(f"audio-{cam}", f"audio_cam{cam}.wav", f"SUNET CAM {cam}", False) for cam in cameras]
+    look = "<samplecharacteristics><depth>16</depth><samplerate>48000</samplerate></samplecharacteristics>"
+    tracks = []
+    for key, name, label, enabled in wanted:
+        if not name or not (Path(folder) / name).exists():
+            continue
+        url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
+        on = "TRUE" if enabled else "FALSE"
+        tracks.append(
+            f'<track MZ.TrackName="{label}"><clipitem id="clip-{key}"><masterclipid>master-{key}</masterclipid>'
+            f"<name>{label}</name><enabled>{on}</enabled><duration>{total}</duration>{rate}"
+            f"<start>0</start><end>{total}</end><in>0</in><out>{total}</out>"
+            f'<file id="file-{key}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
+            f"<duration>{total}</duration><media><audio>{look}<channelcount>1</channelcount></audio></media></file>"
+            "<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>"
+            f"<enabled>{on}</enabled><locked>FALSE</locked></track>")
+    if not tracks:
+        return ""
+    return f"<audio><numOutputChannels>2</numOutputChannels><format>{look}</format>{''.join(tracks)}</audio>"
+
+
+def premiere_xml(folder, title, cuts, log, fps, size, mix=None):
     total = len(log)
     width, height = size
     rate = f"<rate><timebase>{fps}</timebase><ntsc>FALSE</ntsc></rate>"
@@ -150,7 +174,8 @@ def premiere_xml(folder, title, cuts, log, fps, size):
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
             f'<sequence id="sequence-1"><name>{escape(title)}</name><duration>{total}</duration>{rate}'
             f"<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"
-            f"<media><video><format>{look}</format>{''.join(tracks)}</video></media>{marks}</sequence></xmeml>\n")
+            f"<media><video><format>{look}</format>{''.join(tracks)}</video>"
+            f"{audio_xml(folder, mix, cameras, total, fps, rate)}</media>{marks}</sequence></xmeml>\n")
 
 
 def edl(title, cuts, total, fps):
@@ -194,7 +219,8 @@ CUM CORECTAȚI
 - Vreți altă cameră într-o bucată: pe pista camerei dorite tăiați cu Razor (tasta C) la aceleași capete,
   apoi Alt + trageți bucata drept în sus, peste clipul din MONTAJ (cu Snap pornit, tasta S).
 - Materialul continuă în ambele direcții: puteți trage de capetele oricărui clip din MONTAJ.
-Nu există sunet în înregistrare.
+SUNET (numai de la telefoanele pe WebRTC): pista SUNET MONTAJ e pornită; pistele SUNET CAM sunt
+oprite, ca să nu facă ecou. Sunetul din montaj NU se mută singur dacă mutați o tăietură.
 
 DAVINCI RESOLVE: File > Import > Timeline > final.xml, apoi pe cronologie
 Timelines > Import > Timeline Markers from EDL > markers_resolve.edl.
@@ -227,5 +253,13 @@ if __name__ == "__main__":
     assert len([f for f in files if f.hasChildNodes()]) == 3       # fiecare fișier descris o dată
     assert value(tracks[4].getElementsByTagName("clipitem")[0], "enabled") == "FALSE"
     assert timecode(3599 * fps + 5, fps) == "00:59:59:05"
+    import tempfile
+    folder = Path(tempfile.mkdtemp())
+    (folder / "audio_final.wav").touch()
+    (folder / "audio_cam1.wav").touch()
+    sound = parseString(premiere_xml(folder, "t", cuts, log, fps, (1280, 720), mix="audio_final.wav"))
+    audio = sound.getElementsByTagName("media")[0].getElementsByTagName("audio")[0]
+    names = [t.getAttribute("MZ.TrackName") for t in audio.getElementsByTagName("track")]
+    assert names == ["SUNET MONTAJ", "SUNET CAM 1"], names
     assert "|C:ResolveColorBlue" in resolve_markers("t", markers(cuts, log, fps), fps)
     print("ok")
