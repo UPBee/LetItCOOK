@@ -296,6 +296,13 @@ class Handler(BaseHTTPRequestHandler):
                  "/camera-rtc": "camera_rtc.html", "/pitch": "pitch.html"}
         if path == "/patricut-logo.png":
             return self.reply((ROOT / "web" / "assets" / "patricut-logo.png").read_bytes(), "image/png")
+        if path.startswith("/assets/"):
+            asset = (ROOT / "web" / "assets" / path.removeprefix("/assets/")).resolve()
+            assets_root = (ROOT / "web" / "assets").resolve()
+            if assets_root in asset.parents and asset.is_file():
+                content_types = {".glb": "model/gltf-binary", ".js": "text/javascript", ".png": "image/png"}
+                return self.reply(asset.read_bytes(), content_types.get(asset.suffix.lower(), "application/octet-stream"))
+            return self.reply({"error": "asset not found"}, status=404)
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/rtc-config":

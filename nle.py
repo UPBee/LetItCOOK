@@ -174,7 +174,8 @@ def premiere_xml(folder, title, cuts, log, fps, size, mix=None, boring=()):
             url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
             source = (f'<file id="file-{cam}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
                       f"<duration>{total}</duration><media><video>{look}</video></media></file>")
-        return (f'<clipitem id="clip-{count}"><masterclipid>master-{cam}</masterclipid><name>{'PLICTISITOR ' if dull else ''}CAM {cam}</name>'
+        clip_name = f"{'PLICTISITOR ' if dull else ''}CAM {cam}"
+        return (f'<clipitem id="clip-{count}"><masterclipid>master-{cam}</masterclipid><name>{clip_name}</name>'
                 f"<enabled>{'TRUE' if enabled else 'FALSE'}</enabled><duration>{total}</duration>{rate}"
                 f"<start>{start}</start><end>{end}</end><in>{start}</in><out>{end}</out>{source}"
                 f"<labels><label2>{BORING_LABEL if dull else LABELS[cameras.index(cam) % len(LABELS)]}</label2></labels></clipitem>")
