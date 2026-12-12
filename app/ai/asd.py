@@ -132,6 +132,28 @@ def reset():
         _cache.clear()
 
 
+def why(cam, fid, now, window=1.0):
+    """De ce score() nu dă (încă) un scor pentru față: text scurt pentru /debug/scene, sau "ok"."""
+    if not _load():
+        return "model indisponibil"
+    with _lock:
+        d, a = _faces.get((cam, fid)), _audio.get(cam)
+        if a is None or not len(a["buf"]):
+            return "fără sunet PCM de la cameră"
+        if not d:
+            return "fără tăieturi de față"
+        end = a["t0"] + len(a["buf"]) / SR
+        if end < now - 0.05:
+            return f"sunetul se termină cu {now - end:.2f} s înaintea cadrului"
+        if a["t0"] > now - window:
+            return f"sunet doar de {end - a['t0']:.2f} s"
+        T = int(round(window * FPS))
+        grid = now - window + (np.arange(T) + 1) / FPS
+        ts = np.array([t for t, _ in d])
+        cover = float((np.abs(ts[np.abs(ts[None, :] - grid[:, None]).argmin(1)] - grid) <= GAP_TOL).mean())
+        return "ok" if cover >= MIN_COVER else f"fața acoperă doar {cover:.0%} din fereastră"
+
+
 def score(cam, fid, now, window=1.0):
     """Probabilitatea (0..1) ca fata vorbeste acum, sau None daca lipsesc date / modelul."""
     net = _load()

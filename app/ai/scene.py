@@ -12,6 +12,7 @@ Test: python3 -m ai.scene
 """
 import math
 import threading
+import time
 from collections import deque
 
 import numpy as np
@@ -37,6 +38,14 @@ HOLD_SCORE = 0.6      # cât rămâne scorul celui care vorbește, în pauzele d
 WIDE_SIZE = 0.3       # fețe mai mici de atât (fracție din cadru), cel puțin 2 = cadru larg
 BORING, MARGIN = 5.0, 0.5         # plictisitor: atâtea secunde fără nimic; păstrăm atât la capete
 REACTION_ON = 0.4     # reacție peste atât = se întâmplă ceva
+REACT_KEYS = ("smile", "cheek", "jaw", "brows", "wide")
+BASE_DOWN, BASE_UP = 0.2, 0.003     # repausul feței: coboară repede, urcă încet (~30 s la 10 analize/s)
+SMILE_FULL, CHEEK_FULL, JAW_FULL = 0.35, 0.3, 0.25   # cât peste repaus = reacție plină
+BROWS_FULL, WIDE_FULL = 0.25, 0.3
+SMILE_WEIGHT = 0.75   # zâmbetul fără râs valorează atât
+REACT_HOLD = 1.5      # s: vârful reacției se ține atât, ca regizorul (cadru minim 2 s) să apuce să taie pe ea
+REACT_WEIGHT = 0.45   # interesul camerei din reacție: sub pragul „vorbește” (edit.TALKING = 0.5), ca reacția
+                      # să nu fie numărată ca vorbire; regizorul o vede separat, prin reacting()
 LOST = 2.0            # o față nevăzută atâta timp e uitată
 W_RHYTHM = 0.6        # în V: ritmul gurii față de articulație
 CHEW_RATIO = 1.5      # mestecat: banda lentă mai puternică de atâtea ori decât banda silabelor
@@ -50,6 +59,11 @@ _lock = threading.Lock()
 _faces = {}     # (cam, id) -> {"hist": deque[(t, trăsături)], "state": bool, "since": t, ...}
 _cams = {}      # cam -> {"t", "faces": [id], "scene", "score", "wide_guess"}
 _wide = None    # camera marcată manual ca largă
+_guess = None   # camera ghicită ca largă (doar dacă nu e marcată manual)
+_guess_rival = None  # (cameră, de când) altă cameră care pare mai largă
+GUESS_VOTES = 30.0    # s: pe atâtea secunde numărăm cadrele cu ≥ 2 fețe mici
+GUESS_MIN = 0.4       # fracția de cadre cu ≥ 2 fețe mici ca o cameră să poată fi ghicită largă
+GUESS_MARGIN, GUESS_HOLD = 0.25, 10.0  # altă cameră o înlocuiește doar dacă e mai largă cu atât, atâtea secunde
 _quiet_since = None
 _boring = []    # [(început, sfârșit)] momente plictisitoare, în timpul serverului (monotonic)
 
@@ -77,10 +91,35 @@ def set_wide(cam):
 
 
 def wide_cams():
-    """Camerele de ansamblu: cea marcată manual sau, dacă lipsește, cele cu ≥ 2 fețe mici."""
+    """Camera de ansamblu: cea marcată manual sau, dacă lipsește, una singură ghicită (cele mai multe fețe mici)."""
     if _wide is not None:
         return {_wide}
-    return {cam for cam, c in _cams.items() if c.get("wide_guess")}
+    return {_guess} if _guess is not None else set()
+
+
+def _update_guess(now):
+    """Ghicitul cadrului larg, stabil: în sală toate camerele prind uneori ≥ 2 fețe mici, iar ghicitul sărea
+    între ele (un prim-plan luat drept larg = regizorul credea că stă pe larg în liniște). Schimbăm doar dacă
+    altă cameră e clar mai largă (GUESS_MARGIN) de cel puțin GUESS_HOLD secunde."""
+    global _guess, _guess_rival
+    ratio = {cam: sum(c["wide_votes"]) / len(c["wide_votes"]) for cam, c in _cams.items()
+             if c.get("wide_votes") and now - c["t"] <= LOST}
+    if _guess not in ratio:
+        _guess = None
+    best = max(ratio, key=ratio.get, default=None)
+    if best is None or ratio[best] < GUESS_MIN:
+        if _guess is not None and ratio.get(_guess, 0.0) < GUESS_MIN / 2:
+            _guess = None
+        return
+    if _guess is None:
+        _guess = best
+    elif best != _guess and ratio[best] - ratio.get(_guess, 0.0) >= GUESS_MARGIN:
+        if _guess_rival is None or _guess_rival[0] != best:
+            _guess_rival = (best, now)
+        elif now - _guess_rival[1] >= GUESS_HOLD:
+            _guess, _guess_rival = best, None
+    else:
+        _guess_rival = None
 
 
 def grid(now):
@@ -246,14 +285,29 @@ def hysteresis(state, since, p, now):
     return state, since, False
 
 
-def reaction(hist, now):
-    """0..1: râs (zâmbet + gură deschisă + obraji), surpriză (sprâncene + ochi mari), dat din cap."""
+def baseline(entry, f):
+    """Fața în repaus a fiecărui om (zâmbet, obraji, sprâncene, ochi, maxilar): coboară repede, urcă încet,
+    ca o reacție de câteva secunde să nu devină „normalul” lui, dar un om care zâmbește mereu să nu pară că reacționează."""
+    base = entry.setdefault("base", {k: f[k] for k in REACT_KEYS})
+    for k in REACT_KEYS:
+        v, b = f[k], base[k]
+        base[k] = b + (v - b) * (BASE_DOWN if v < b else BASE_UP)
+    return base
+
+
+def reaction(hist, now, base=None):
+    """0..1 și râsul: zâmbet (și cu gura închisă), râs (zâmbet + gură deschisă / obraji), surpriză
+    (sprâncene + ochi mari), dat din cap. Măsurat față de repausul omului; vârful se ține REACT_HOLD s."""
     f = hist[-1][1]
-    laugh = f["smile"] * (0.6 + 0.4 * f["cheek"]) * min(1.0, max(0.0, (f["jaw"] - 0.08) / 0.25)) * 1.5
-    surprise = (f["brows"] + f["wide"]) / 2 * 1.5
+    base = base or {k: 0.0 for k in REACT_KEYS}
+    up = lambda k, full: min(1.0, max(0.0, f[k] - base[k]) / full)
+    smile, cheek, jaw = up("smile", SMILE_FULL), up("cheek", CHEEK_FULL), up("jaw", JAW_FULL)
+    laugh = smile * max(jaw, cheek)                   # râs: zâmbet + gură deschisă sau obraji ridicați
+    grin = SMILE_WEIGHT * smile                       # zâmbet larg, chiar cu gura închisă
+    surprise = (up("brows", BROWS_FULL) + up("wide", WIDE_FULL)) / 2
     pitch = [x["pitch"] for t, x in hist if now - t <= 1.5]
     nod = min(1.0, float(np.std(np.diff(pitch))) / 3) if len(pitch) > 5 else 0.0
-    return min(1.0, max(laugh, surprise, 0.6 * nod)), laugh
+    return min(1.0, max(laugh, grin, surprise, 0.6 * nod)), laugh
 
 
 def add(cam, stamp, data):
@@ -278,10 +332,11 @@ def add(cam, stamp, data):
                 asd.forget(*key)
 
         small = [f for f in data["faces"] if f["size"] < WIDE_SIZE]
-        cam_state = _cams.setdefault(cam, {"wide_votes": deque(maxlen=RATE * 2)})
+        cam_state = _cams.setdefault(cam, {"wide_votes": deque(maxlen=int(GUESS_VOTES * 10))})  # ~10 analize/s
         cam_state["wide_votes"].append(len(small) >= 2)
         cam_state.update(t=now, faces=seen, scene=data["scene"],
                          wide_guess=sum(cam_state["wide_votes"]) > len(cam_state["wide_votes"]) / 2)
+        _update_guess(now)
 
         if now - _link_t >= LINK_EVERY:
             _link(now)
@@ -298,15 +353,26 @@ def add(cam, stamp, data):
             a = asd.score(cam, fid, now) if asd_on else None
             p, detail = probability(raw, None if a is None else calibrate(a, now))
             detail["A_raw"] = a
+            if asd_on and a is None:
+                try:
+                    detail["A_why"] = asd.why(cam, fid, now)
+                except Exception as e:
+                    detail["A_why"] = str(e)[:80]
             if voice_active(now) is False:
                 p *= SILENT_FACTOR
             entry["state"], entry["since"], changed = hysteresis(entry["state"], entry["since"], p, now)
             if changed and entry["state"]:
                 entry["onset"] = now - DETECT_LAG  # când a început probabil să vorbească (pentru tăietură)
             entry["p"], entry["detail"], entry["raw"] = p, detail, raw
-            react, laugh = reaction(entry["hist"], now)
-            entry["reaction"] += (react - entry["reaction"]) * 0.3
-            entry["laugh"] = laugh
+            react, laugh = reaction(entry["hist"], now, entry.get("base"))
+            baseline(entry, entry["hist"][-1][1])  # după măsurare: reacția de acum nu-și mută singură repausul
+            # vârful se ține REACT_HOLD s, apoi scade; urcarea e netezită puțin (un cadru ciudat nu e reacție)
+            if react >= entry["reaction"]:
+                entry["reaction"] += (react - entry["reaction"]) * 0.5
+                entry["react_t"] = now
+            elif now - entry.get("react_t", now) > REACT_HOLD:
+                entry["reaction"] += (react - entry["reaction"]) * 0.15
+            entry["laugh"] = max(laugh, entry.get("laugh", 0.0) * (1.0 if now - entry.get("react_t", now) <= REACT_HOLD else 0.85))
             # omul din fundal, filmat mai de aproape de alt prim-plan, contează acolo
             if cam not in wides and entry.get("owner", cam) not in (None, cam):
                 continue
@@ -323,7 +389,8 @@ def add(cam, stamp, data):
                 e = _faces[cam_state["twin"][0]]
                 best_p = FALLBACK * (max(e["p"], HOLD_SCORE) if e["state"] else e["p"])
         # interesul camerei: cine vorbește înainte de toate; reacția singură nu bate un vorbitor
-        cam_state["score"] = max(best_p, 0.45 * best_reaction)
+        cam_state["score"] = max(best_p, REACT_WEIGHT * best_reaction)
+        cam_state["reaction"] = best_reaction
 
         # plictisitor: nimeni nu vorbește, nicio reacție, puțină mișcare, în toate camerele
         active = any(e["state"] or e["reaction"] > REACTION_ON for e in _faces.values()) or \
@@ -346,6 +413,13 @@ def score(cam, now=None):
     return c["score"]
 
 
+def reacting(now=None):
+    """Camerele pe care omul lor reacționează acum (râde, zâmbește, e surprins), ca regizorul să taie pe reacție."""
+    with _lock:
+        return frozenset(cam for cam, c in _cams.items() if c.get("reaction", 0.0) > REACTION_ON
+                         and (now is None or now - c["t"] <= LOST))
+
+
 def boring(now=None):
     """Momentele plictisitoare încheiate, plus cel în curs dacă ține deja ≥ BORING: [(început, sfârșit)]."""
     with _lock:
@@ -365,6 +439,8 @@ def snapshot():
             out[f"{cam}:{fid}"] = {"cam": cam, "id": fid, "size": r(f["size"]), "x": r(f["x"]), "p": r(e["p"]),
                                    "speaking": e["state"], "reaction": r(e["reaction"]), "laugh": r(e.get("laugh", 0.0)),
                                    "blink": r(f["blink"]), "yaw": r(f["yaw"]),
+                                   "face_now": {k: r(f[k]) for k in REACT_KEYS},
+                                   "face_rest": {k: r(v) for k, v in e.get("base", {}).items()},
                                    "person": e.get("person"), "A": e.get("detail", {}).get("A"), "owner": e.get("owner"),
                                    **{k: r(v) for k, v in e.get("detail", {}).items()},
                                    "raw": {k: r(v) for k, v in (e.get("raw") or {}).items()}}
@@ -380,6 +456,8 @@ def reset():
         if _asd_ok():
             asd.reset()
         _wide, _quiet_since, _linked, _link_t = None, None, set(), -math.inf
+        global _guess, _guess_rival
+        _guess, _guess_rival = None, None
         _a_hist.clear()
         _voice.clear()
         global _voice_on
@@ -437,6 +515,17 @@ if __name__ == "__main__":
     (b0, b1), = boring()
     assert b0 < 1.0 and 6.5 < b1 < 8.5, boring()
 
+    # 5b) ghicitul largului e stabil: cam 3 e larg; cam 1 prinde și ea uneori 2 fețe mici, dar nu-l fură;
+    #     doar dacă cam 1 devine clar mai largă de peste 10 s
+    reset()
+    group = lambda: [face(i, 0.1, x=i / 4, size=0.15) for i in (1, 2, 3)]
+    end = run(5, lambda t: {3: group(), 1: group() if int(t * 2) % 3 == 0 else [face(9, 0.1, size=0.5)]})
+    assert wide_cams() == {3}, wide_cams()
+    end = run(5, lambda t: {3: group(), 1: group()}, start=end)       # amândouă par largi: rămâne cam 3
+    assert wide_cams() == {3}, wide_cams()
+    end = run(25, lambda t: {3: [face(9, 0.1, size=0.5)], 1: group()}, start=end)  # cam 3 a devenit prim-plan
+    assert wide_cams() == {1}, wide_cams()
+
     # 6) legarea: A în cam 1 și mic în cadrul larg (cam 4), B în cam 2 și mic în cam 4; fețele mici au mai mult zgomot
     #    (open e raportat la față, deci aceeași amplitudine).
     #    A apare și în fundalul cam 2. Vorbesc pe rând, apoi deodată: nu se amestecă.
@@ -464,6 +553,26 @@ if __name__ == "__main__":
     # 7) cam 1 pierde fața, A vorbește în continuare în cadrul larg: cam 1 ia scorul lui
     end = run(3, lambda t: studio(talk(t, 4.5), quiet(), cam1=False), start=end)
     assert score(1) > 0.4, score(1)
+    # 9) reacții, față de repausul fiecărui om
+    reset()
+    calm = lambda fid, **k: face(fid, quiet(), **k)
+    end = run(5, lambda t: {1: [calm(1)], 2: [calm(2, smile=0.5)]})          # cam 2: om care zâmbește mereu
+    assert score(1) < 0.2 and score(2) < 0.2, (score(1), score(2))           # zâmbetul lui obișnuit nu e reacție
+    end = run(0.8, lambda t: {1: [calm(1, smile=0.6)], 2: [calm(2, smile=0.5)]}, start=end)  # zâmbet, gura închisă
+    s = snapshot()
+    assert s["1:1"]["reaction"] > REACTION_ON and score(1) >= 0.3 and score(2) < 0.2, (s["1:1"], score(1), score(2))
+    end = run(1.2, lambda t: {1: [calm(1)], 2: [calm(2, smile=0.5)]}, start=end)   # s-a terminat, dar se ține
+    assert score(1) >= 0.3, score(1)
+    end = run(3, lambda t: {1: [calm(1)], 2: [calm(2, smile=0.5)]}, start=end)     # apoi se stinge
+    assert score(1) < 0.2, score(1)
+    surprised = face(1, quiet())
+    surprised.update(brows=0.35, wide=0.4)
+    end = run(0.8, lambda t: {1: [dict(surprised)], 2: [calm(2, smile=0.5)]}, start=end)
+    assert score(1) >= 0.3, score(1)
+    # râsul (zâmbet + gură deschisă) contează la râsul de grup
+    end = run(0.8, lambda t: {1: [face(1, 0.4, smile=0.7, jaw=0.4)], 2: [calm(2, smile=0.5)]}, start=end)
+    assert snapshot()["1:1"]["laugh"] > 0.4, snapshot()["1:1"]
+
     # 8) cu ASD: scorul modelului decide, nu gura (aceeași mișcare a gurii la ambele fețe)
     class Fake:
         available = staticmethod(lambda: True)

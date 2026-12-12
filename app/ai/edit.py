@@ -28,18 +28,25 @@ CUT = 0.5           # costul unei tăieturi (câștig·secunde): replicile scurt
 SHIFT = (scene.DETECT_LAG if scene else 1.1) + 0.2  # vorbirea e confirmată târziu; tăiem ~0,2 s înainte de ea
 TALKING = 0.5       # scor peste atât = vorbește (ca montage.TALKING_FACE)
 ACTIVE = 0.3        # scor peste atât = se întâmplă ceva pe cameră (ca director.MIN_SCORE)
-QUIET = 3.0         # după atâta liniște, larg
-WIDE_BASE, WIDE_QUIET = 0.2, 0.35   # larg: câștig de bază + cât crește în liniște
+QUIET = 4.0         # după atâta liniște (nimeni nu vorbește și nu reacționează pe prim-planuri), larg
+WIDE_BASE, WIDE_QUIET = 0.15, 0.3   # larg: câștig de bază + cât crește în liniște (era 0,2 + 0,35 după 3 s:
+                                    # în sală stătea prea mult pe larg; un prim-plan cu ceva activ (≥ 0,3) îl bate)
 WIDE_TWO, WIDE_LAUGH = 1.0, 0.6     # larg: bonus când vorbesc doi / râd cel puțin doi
 OPENING = 3.0       # secunde de larg la început (și la sfârșit, în export)
 LAUGH = 0.4         # râs peste atât (ai/scene.py) contează la râsul de grup
+REACT_BONUS = 0.35  # cât în plus primește prim-planul cu o reacție (scene.reacting) când nu vorbește nimeni:
+                    # dus-întors înseamnă 2 tăieturi (2·CUT), deci o reacție de ~2,5 s trebuie să le acopere
 NEG = -1e9
 
 
 def rewards(sample, cams, wide, quiet, since_start, until_end=None):
-    """Câștigul fiecărei camere la un pas. sample = (scoruri, câți vorbesc, câți râd)."""
-    scores, talking, laughing = sample
+    """Câștigul fiecărei camere la un pas. sample = (scoruri, câți vorbesc, câți râd, camere cu reacție)."""
+    scores, talking, laughing, reacting = sample
     out = np.array([scores.get(c, 0.0) or 0.0 for c in cams], dtype=float)
+    if not talking:
+        for i, c in enumerate(cams):
+            if c in reacting and c != wide:
+                out[i] += REACT_BONUS
     if wide in cams:
         r = WIDE_BASE + WIDE_QUIET * min(1.0, quiet / QUIET)
         r += WIDE_TWO * (talking >= 2) + WIDE_LAUGH * (laughing >= 2)
@@ -47,6 +54,12 @@ def rewards(sample, cams, wide, quiet, since_start, until_end=None):
             r += 0.6
         out[cams.index(wide)] = r
     return out
+
+
+def active(sample, wide):
+    """Se întâmplă ceva pe un prim-plan: scor ≥ ACTIVE sau o reacție (altfel crește liniștea și vine largul)."""
+    scores, _, _, reacting = sample
+    return max([v or 0.0 for c, v in scores.items() if c != wide] or [0.0]) >= ACTIVE or bool(reacting - {wide})
 
 
 def viterbi(steps, cams, wide, start=None, t0=0.0, total=None):
@@ -68,7 +81,7 @@ def viterbi(steps, cams, wide, start=None, t0=0.0, total=None):
         delta[:, 0] = 0.0
     back, quiet, last_active = [], 0.0, None
     for k, (t, sample, future) in enumerate(steps):
-        if max([v or 0.0 for c, v in sample[0].items() if c != wide] or [0.0]) >= ACTIVE:
+        if active(sample, wide):
             last_active = t
         quiet = t - last_active if last_active is not None else t - t0
         r = rewards(future, cams, wide, quiet, t - t0, None if total is None else total - t)
@@ -106,13 +119,13 @@ def viterbi(steps, cams, wide, start=None, t0=0.0, total=None):
 
 
 def counts(scores, wide):
-    """Câți vorbesc (scor ≥ TALKING, fără cadrul larg) și câți râd (din ai/scene.py, dacă rulează)."""
+    """Câți vorbesc (scor ≥ TALKING, fără cadrul larg), câți râd și pe ce camere e o reacție (din ai/scene.py)."""
     talking = sum((v or 0.0) >= TALKING for c, v in scores.items() if c != wide)
     if not scene:
-        return talking, 0
+        return talking, 0, frozenset()
     with scene._lock:  # același om în prim-plan și în cadrul larg râde o singură dată
         laughing = len({e.get("person", k) for k, e in scene._faces.items() if e.get("laugh", 0.0) > LAUGH})
-    return talking, laughing
+    return talking, laughing, scene.reacting() & set(scores)
 
 
 class Editor:
@@ -120,7 +133,7 @@ class Editor:
 
     def __init__(self, lag=LAG):
         self.lag = lag
-        self.samples = deque()   # (t, (scoruri, vorbesc, râd))
+        self.samples = deque()   # (t, (scoruri, vorbesc, râd, camere cu reacție))
         self.committed = None    # (t, cameră, durată în pași) ultima decizie fixată
         self.t0 = None
         self.current = None
@@ -172,15 +185,15 @@ class Editor:
             if when > t:
                 break
             best = sample
-        return best or ({}, 0, 0)
+        return best or ({}, 0, 0, frozenset())
 
     def _quiet(self, t):
         """De câte secunde nu e nimic activ pe prim-planuri, la momentul t."""
         last = None
-        for when, (scores, _, _) in self.samples:
+        for when, sample in self.samples:
             if when > t:
                 break
-            if max([v or 0.0 for c, v in scores.items() if c != getattr(self, "wide", None)] or [0.0]) >= ACTIVE:
+            if active(sample, getattr(self, "wide", None)):
                 last = when
         start = self.samples[0][0] if self.samples else t
         return t - (last if last is not None else start)
@@ -188,8 +201,8 @@ class Editor:
     def why(self, cam, t, steps_on):
         """De ce e `cam` aleasă la momentul t, după `steps_on` pași pe ea: {"rule": cheie, "text": propoziție}."""
         wide = getattr(self, "wide", None)
-        scores, _, _ = self._sample(t)
-        ahead, talking, laughing = self._sample(t + SHIFT)
+        scores, *_ = self._sample(t)
+        ahead, talking, laughing, reacting = self._sample(t + SHIFT)
         on = steps_on * DT
         if cam == wide:
             if talking >= 2:
@@ -209,6 +222,8 @@ class Editor:
             return {"rule": "vorbeste", "text": f"pe CAM {cam} vorbește cineva (scor {now_v:.2f})"}
         if ahead_v >= TALKING:
             return {"rule": "incepe", "text": f"pe CAM {cam} începe să vorbească: taie puțin înainte"}
+        if cam in reacting and not talking:
+            return {"rule": "reactie", "text": f"pe CAM {cam} cineva reacționează (râde, zâmbește, e surprins)"}
         if on < MIN_SHOT:
             return {"rule": "minim", "text": f"rămâne pe CAM {cam}: un cadru ține cel puțin {MIN_SHOT:.0f} s"}
         return {"rule": "activ", "text": f"CAM {cam} e cea mai activă acum (scor {max(now_v, ahead_v):.2f})"}
@@ -244,8 +259,8 @@ def refine(log, fps):
         wide = key[1]
         cams = sorted(key[0], key=lambda c: (c == wide, c))
         idx = picked[start:end + 1]
-        samples = [(i / fps, (log[i][0], sum((v or 0.0) >= TALKING for c, v in log[i][0].items() if c != wide), 0))
-                   for i in idx]
+        samples = [(i / fps, (log[i][0], sum((v or 0.0) >= TALKING for c, v in log[i][0].items() if c != wide), 0,
+                              frozenset())) for i in idx]
         shift = int(round(SHIFT / DT))
         steps = [(t, s, samples[min(k + shift, len(samples) - 1)][1]) for k, (t, s) in enumerate(samples)]
         path = viterbi(steps, cams, wide, None, samples[0][0], total) if cams else []
@@ -308,6 +323,39 @@ if __name__ == "__main__":
     assert WIDE in cams_seq and cam_at(shown, 37) == 1, cut_times(shown)
     times = [t for t, _ in cut_times(shown)]
     assert all(b - a >= MIN_SHOT - 0.05 for a, b in zip(times, times[1:])), times
+    # 5b) după replică, fețele rămân în cadru dar nimeni nu face nimic (scor 0,25 < ACTIVE): larg în ~2-3 s
+    def idle(talks, reacts, t):
+        out = detected(talks, t)
+        for c in (1, 2, 3):
+            out[c] = max(out[c], 0.25)
+        for cam, a, b in reacts:
+            if a <= t < b:
+                out[cam] = max(out[cam], 0.3)   # reacție medie (scene: REACT_WEIGHT 0,45 · reacție 0,67)
+        return out
+
+    def live_with(talks, reacts, seconds):
+        """Ca live, cu fețe nemișcate în cadru și reacții anunțate prin scene.reacting (ca în server)."""
+        e, shown, real = Editor(), [], scene.reacting
+        try:
+            for k in range(int(seconds / DT)):
+                now = k * DT
+                scene.reacting = lambda now=None, t=now: frozenset(c for c, a, b in reacts if a <= t < b)
+                cam = e.step(idle(talks, reacts, now), {}, WIDE, now)
+                if now >= LAG:
+                    shown.append((round(now - LAG, 1), cam))
+        finally:
+            scene.reacting = real
+        return shown
+    shown = live_with([(1, 3, 10)], [], 25)
+    assert cam_at(shown, 8) == 1 and cam_at(shown, 13.5) == WIDE, cut_times(shown)
+    # 5c) în liniște, cineva râde ~2,5 s (cu ținerea vârfului) pe cam 2: tăiem pe el, apoi înapoi pe larg
+    shown = live_with([(1, 3, 8)], [(2, 15, 17.5)], 30)
+    assert cam_at(shown, 13) == WIDE and cam_at(shown, 16) == 2 and cam_at(shown, 24) == WIDE, cut_times(shown)
+    # 5d) cineva reacționează în timp ce altul vorbește de puțin timp: rămânem pe vorbitor
+    #     (după MAX_SHOT, o reacție e o „respirație” bună, deci acolo tăietura e voită)
+    shown = live_with([(1, 3, 20)], [(2, 6, 8.5)], 25)
+    assert all(c != 2 for t, c in shown if 5 < t < 10), cut_times(shown)
+
     # 6) export: același rezultat pe tot filmul, cu tăieturi în cadre
     log = [(detected([(1, 3, 8), (2, 8, 16)], i / 30), {}, WIDE) for i in range(30 * 20)]
     cuts = refine(log, 30)
