@@ -28,26 +28,46 @@ faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
+snapshot = {"live": None, "mode": "auto", "cameras": []}
+screen_time = {}  # id -> secunde petrecute live
+senders = {}      # id -> (ip, moment), ca să prindem două telefoane pe același număr
+conflicts = {}    # id -> momentul ultimului conflict
 
 
-def state():
-    global live
+def tick(dt=0.0):
+    """Alege camera live și adună timpul pe ecran. Merge și fără dashboard deschis."""
+    global live, snapshot
     now = time.monotonic()
     with lock:
         active = []
         for cam, c in sorted(cameras.items()):
             age = int((now - c["time"]) * 1000)
             if age >= STALE_MS:
+                faces.pop(cam, None)
                 continue
             face = faces.get(cam)
             # fără analiza feței contează doar vocea
             score = c["voice"] if face is None else c["voice"] * (0.3 + 0.7 * face)
-            active.append({"id": cam, "voice": c["voice"], "face": face, "score": score, "age": age})
+            active.append({"id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,
+                           "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
         scores = {c["id"]: c["score"] for c in active}
         live = director.choose(scores, live, now)
         if manual in scores:
             live = manual
-        return {"live": live, "mode": "auto" if manual is None else "manual", "cameras": active}
+        if live is not None:
+            screen_time[live] = screen_time.get(live, 0.0) + dt
+        for c in active:
+            c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
+        snapshot = {"live": live, "mode": "auto" if manual is None else "manual", "cameras": active}
+
+
+def direct():
+    last = time.monotonic()
+    while True:
+        time.sleep(0.1)
+        now = time.monotonic()
+        tick(now - last)
+        last = now
 
 
 def analyze_faces():
@@ -102,7 +122,11 @@ class Handler(BaseHTTPRequestHandler):
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/cameras":
-            return self.reply(state())
+            return self.reply(snapshot)
+        if path == "/live.jpg":  # imaginea "de regie": mereu camera live
+            frame = cameras.get(live)
+            if frame:
+                return self.reply(frame["jpeg"], "image/jpeg")
         if path.startswith("/frame/") and path.endswith(".jpg"):
             cam = path[len("/frame/"):-len(".jpg")]
             frame = cameras.get(int(cam)) if cam.isdigit() else None
@@ -132,7 +156,14 @@ class Handler(BaseHTTPRequestHandler):
                 level = min(1.0, max(0.0, float(query.get("level", 0))))
             except ValueError:
                 level = 0.0
+            ip, now = self.client_address[0], time.monotonic()
             with lock:
+                last_ip, seen = senders.get(cam, (ip, now))
+                if last_ip != ip and now - seen < STALE_MS / 1000:
+                    if now - conflicts.get(cam, -STALE_MS) >= STALE_MS / 1000:
+                        print(f"ATENȚIE: două telefoane folosesc cam={cam} ({last_ip} și {ip})")
+                    conflicts[cam] = now
+                senders[cam] = (ip, now)
                 voice = director.loudness(cam, level)
                 cameras[cam] = {"jpeg": body, "voice": voice, "time": time.monotonic()}
                 command = commands.pop(cam, None)
@@ -172,7 +203,8 @@ def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate())
     server = Server((HOST, PORT), Handler)
-    threading.Thread(target=analyze_faces, daemon=True).start()
+    for job in (analyze_faces, direct):
+        threading.Thread(target=job, daemon=True).start()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()
