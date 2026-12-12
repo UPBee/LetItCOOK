@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Regizor</title>
+<style>
+  body { margin: 0; padding: 16px; background: #111; color: #eee; font: 16px system-ui; }
+  #live { display: block; width: 100%; height: 60vh; object-fit: contain; background: #000; }
+  #tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
+  figure { margin: 0; border: 3px solid #333; border-radius: 8px; overflow: hidden; }
+  figure.live { border-color: #e33; }
+  figure img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; }
+  figcaption { display: flex; justify-content: space-between; align-items: center; padding: 8px; }
+</style>
+</head>
+<body>
+<p id="status">Aștept camere…</p>
+<img id="live" alt="">
+<div id="tiles"></div>
+<script>
+const tiles = new Map();
+const $ = id => document.getElementById(id);
+
+function tile(id) {
+  if (!tiles.has(id)) {
+    const figure = document.createElement('figure');
+    figure.innerHTML = '<img alt=""><figcaption><span></span><button>Flip</button></figcaption>';
+    figure.querySelector('button').onclick = () => fetch(`/command?cam=${id}&action=flip`, { method: 'POST' });
+    tiles.set(id, figure);
+    $('tiles').append(figure);
+  }
+  return tiles.get(id);
+}
+
+// încarcă următorul cadru doar după ce a sosit cel dinainte
+function load(img, id) {
+  if (img.dataset.busy) return;
+  img.dataset.busy = 1;
+  img.onload = img.onerror = () => delete img.dataset.busy;
+  img.src = `/frame/${id}.jpg?t=${Date.now()}`;
+}
+
+async function refresh() {
+  try {
+    const { live, cameras } = await (await fetch('/cameras', { signal: AbortSignal.timeout(3000) })).json();
+    for (const c of cameras) {
+      const figure = tile(c.id);
+      figure.classList.toggle('live', c.id === live);
+      figure.querySelector('span').textContent = `Camera ${c.id} · scor ${c.score.toFixed(2)}`;
+      load(figure.querySelector('img'), c.id);
+    }
+    const ids = new Set(cameras.map(c => c.id));
+    for (const [id, figure] of tiles) if (!ids.has(id)) { figure.remove(); tiles.delete(id); }
+    if (live !== null) load($('live'), live);
+    else $('live').removeAttribute('src');
+    $('status').textContent = cameras.length ? `${cameras.length} camere · live: ${live}` : 'Aștept camere…';
+  } catch {
+    $('status').textContent = 'Serverul nu răspunde';
+  }
+  setTimeout(refresh, 125);
+}
+refresh();
+</script>
+</body>
+</html>
