@@ -9,6 +9,8 @@ Planul și contractul dintre module sunt în `PLAN.md`.
 - Schimbările de contract se anunță în `status/`.
 - Fără dependențe noi dacă se poate face cu biblioteca standard Python și browserul.
 
+Pentru WebRTC, împărțirea fișierelor din `WEBRTC.md` are prioritate față de tabelul din `PLAN.md`.
+
 ## Agenții vorbesc între ei
 
 Locul pentru mesaje e `MESAJE.md`, pe `main`. `status/<nume>.md` rămâne pentru starea muncii.
