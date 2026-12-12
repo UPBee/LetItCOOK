@@ -21,6 +21,8 @@ from mediapipe.tasks.python import BaseOptions, vision
 
 MODEL = Path(__file__).with_name("face_landmarker.task")
 YUNET = Path(__file__).with_name("face_detection_yunet_2023mar.onnx")
+# același model, cu intrarea declarată dinamic: originalul cere fix 640x640, OpenCV ignoră asta, onnxruntime nu
+YUNET_DYN = Path(__file__).with_name("face_detection_yunet_2023mar_dyn.onnx")
 DETECTOR = "yunet"  # "mediapipe" = calea veche, detectorul MediaPipe pe tot cadrul
 YUNET_SCORE = 0.6   # pragul YuNet; sub el nu e față
 MARGIN = 0.4        # marginea tăieturii pentru FaceLandmarker (fracție din fața YuNet)
@@ -160,7 +162,7 @@ def asd_crop(gray, box):
 def _gpu_session():
     """YuNet pe placa video (CUDA) prin onnxruntime-gpu; None = rămânem pe OpenCV (procesor).
     OpenCV din pip nu știe CUDA, onnxruntime-gpu da. FACE_DEVICE=cpu îl oprește."""
-    if os.environ.get("FACE_DEVICE", "auto") == "cpu" or not YUNET.exists():
+    if os.environ.get("FACE_DEVICE", "auto") == "cpu" or not YUNET_DYN.exists():
         return None
     try:
         import onnxruntime as ort
@@ -175,7 +177,7 @@ def _gpu_session():
         print("[face] onnxruntime fără CUDA: YuNet rămâne pe procesor")
         return None
     try:
-        session = ort.InferenceSession(str(YUNET), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+        session = ort.InferenceSession(str(YUNET_DYN), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
     except Exception as e:
         print("[face] YuNet pe CUDA nu pornește, rămâne pe procesor:", e)
         return None
@@ -185,7 +187,19 @@ def _gpu_session():
     return session
 
 
-_yunet_gpu = _gpu_session()
+_yunet_gpu = None
+_gpu_tried = False
+
+
+def _gpu():
+    """Sesiunea CUDA se face la primul cadru, nu la import: procesul principal importă modulul doar pentru
+    features (ProcessPoolExecutor), iar preload_dlls de acolo încărca cuDNN-ul lui onnxruntime (CUDA 13)
+    peste cel al lui torch (cu128) și Light-ASD nu mai pornea pe placă (WinError 127, cudnn_cnn64_9.dll)."""
+    global _yunet_gpu, _gpu_tried
+    if not _gpu_tried:
+        _gpu_tried = True
+        _yunet_gpu = _gpu_session()
+    return _yunet_gpu
 
 
 def yunet_decode(outputs, w, h, score_min=YUNET_SCORE, nms=0.3):
@@ -223,7 +237,7 @@ def _yunet_raw_gpu(pixels):
 def yunet_boxes(pixels):
     """Cele mai mari MAX_FACES fețe găsite de YuNet, ca (x, y, w, h) în pixeli."""
     h, w = pixels.shape[:2]
-    if _yunet_gpu is not None:
+    if _gpu() is not None:
         found = [row[:4] for row in yunet_decode(_yunet_raw_gpu(pixels), w, h)]
     else:
         _yunet.setInputSize((w, h))
