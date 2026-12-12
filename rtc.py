@@ -4,6 +4,7 @@ Test: .venv/bin/python test_rtc.py
 """
 import asyncio
 import os
+import re
 import threading
 import time
 
@@ -15,6 +16,7 @@ from aiortc.mediastreams import MediaStreamError
 FPS = 30          # video fluid; ai.face poate sări cadre separat dacă rămâne în urmă
 JPEG_QUALITY = 88 # WebRTC -> JPEG pentru dashboard, AI și recorder HD
 OFFER_TIMEOUT = 15
+OPUS = "maxaveragebitrate=128000;stereo=0;useinbandfec=1;usedtx=0"  # vocea înaintea pixelilor: Opus la 128 kbps, nu ~32
 
 
 def _ice_configuration():
@@ -86,7 +88,18 @@ async def _offer(cam, sdp, type):
 
     await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=type))
     await pc.setLocalDescription(await pc.createAnswer())  # aiortc așteaptă aici adunarea ICE
-    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+    return {"sdp": _opus_quality(pc.localDescription.sdp), "type": pc.localDescription.type}
+
+
+def _opus_quality(sdp):
+    """Cere telefonului Opus la bitrate mare: browserul codează după fmtp-ul din răspuns."""
+    pt = re.search(r"a=rtpmap:(\d+) opus/", sdp)
+    if not pt:
+        return sdp
+    fmtp = re.compile(rf"^a=fmtp:{pt[1]} (.*)$", re.M)
+    if fmtp.search(sdp):
+        return fmtp.sub(lambda m: f"a=fmtp:{pt[1]} {m[1]};{OPUS}", sdp, count=1)
+    return sdp.replace(pt[0], f"a=fmtp:{pt[1]} {OPUS}\r\n" + pt[0], 1)
 
 
 def _encode(frame):
@@ -124,8 +137,11 @@ async def _sound(cam, track):
         if not frame.format.name.startswith("s16"):
             samples *= 32767
         # Un singur canal pentru voce: mai puțin zgomot, aceeași fază la toate telefoanele.
-        if samples.ndim > 1:
+        # aiortc dă Opus ca stereo intercalat (1, 2·n): L R L R; planar e (canale, n)
+        if frame.format.is_planar:
             samples = samples.mean(axis=0)
+        else:
+            samples = samples.reshape(-1, len(frame.layout.channels)).mean(axis=1)
         pcm = np.clip(samples, -32768, 32767).astype(np.int16)
         normalized = pcm.astype(np.float32) / 32768
         acc = _audio.setdefault(cam, [0.0, 0])

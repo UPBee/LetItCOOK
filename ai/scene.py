@@ -7,15 +7,12 @@ Leagă între camere același om (gura lui se mișcă la fel în prim-plan și �
 a unui prim-plan care e filmată mai de aproape de altă cameră contează acolo, nu aici; un prim-plan care
 își pierde fața ia scorul omului din cadrul larg.
 Sunetul nu intră în alegerea camerei (decizia echipei); merge doar la monitorizare și export.
-Pragurile se pot regla din mers și reda offline (ai/calibrare/), fără să schimbe măsurătorile brute.
 Surse: Chandrasekaran 2009 (2-7 Hz), Tao 2015 (VAD vizual), Stivers 2009 (pauze ~200 ms).
 Test: python3 -m ai.scene
 """
-import json
 import math
 import threading
 from collections import deque
-from pathlib import Path
 
 import numpy as np
 
@@ -43,26 +40,6 @@ LINK_SHIFT = 0.3      # telefoanele pot fi decalate între ele cu atât
 LINK_ON, LINK_OFF = 0.6, 0.3        # corelația gurilor (netezită) peste care legăm / sub care dezlegăm
 LINK_MOVE = 0.01      # gura trebuie să se miște (abatere standard) ca să le comparăm
 FALLBACK, KEEP_PERSON = 0.8, 10.0   # prim-planul fără față ia 0.8 din scorul omului lui din cadrul larg, 10 s
-
-# ce se poate regla din calibrare (ai/calibrare/), fără să schimbe măsurătorile brute
-TUNABLE = ("RHYTHM_FULL", "ARTIC_NOISE", "ARTIC_FULL", "YAWN_OPEN", "FRONT_OK", "FRONT_ZERO", "ON", "OFF",
-           "ON_TIME", "OFF_TIME", "HOLD_SCORE", "W_RHYTHM", "CHEW_RATIO")
-CALIBRATION = Path(__file__).with_name("calibrare.json")
-
-
-def params():
-    return {name: globals()[name] for name in TUNABLE}
-
-
-def set_params(values):
-    """Schimbă pragurile din mers (calibrare). Doar numele din TUNABLE, doar numere."""
-    for name, value in values.items():
-        if name in TUNABLE and isinstance(value, (int, float)) and not isinstance(value, bool):
-            globals()[name] = float(value)
-
-
-if CALIBRATION.exists():
-    set_params(json.loads(CALIBRATION.read_text()))
 
 _lock = threading.Lock()
 _faces = {}     # (cam, id) -> {"hist": deque[(t, trăsături)], "state": bool, "since": t, ...}
@@ -112,7 +89,7 @@ def band_rms(x, low, high):
 
 
 def measure(entry, now, times):
-    """Măsurătorile brute ale feței, care nu depind de praguri (se pot reda offline la calibrare)."""
+    """Măsurătorile brute ale feței, care nu depind de praguri."""
     hist = entry["hist"]
     mouth = series([(t, x["open"]) for t, x in hist], times)
     if mouth is None:
@@ -312,7 +289,7 @@ def boring(now=None):
 
 
 def snapshot():
-    """Starea pentru depanare și calibrare: fiecare față cu p, starea, L, S, V, reacție și măsurătorile brute."""
+    """Starea pentru depanare: fiecare față cu p, starea, L, S, V, reacție și măsurătorile brute."""
     r = lambda v: round(v, 3) if isinstance(v, float) else v
     with _lock:
         out = {}

@@ -73,6 +73,9 @@ async def main():
     levels = [g[3] for g in got[5:]]
     assert 0.2 < np.median(levels) < 0.5, f"volum {np.median(levels):.2f}, aștept ~0.35"
     assert audio and audio[-1][1].dtype == np.int16 and audio[-1][2] > 0, "nu au ajuns PCM-urile audio"
+    span = audio[-1][3] - audio[10][3]
+    heard = sum(len(a[1]) for a in audio[10:-1]) / audio[-1][2]
+    assert abs(heard - span) < 0.1 * span, f"{heard:.2f} s de sunet în {span:.2f} s (stereo citit ca mono?)"
     print(f"ok: {len(got)} cadre, {fps:.1f}/s, {image.shape[1]}x{image.shape[0]}, "
           f"volum {np.median(levels):.2f}, audio {len(audio)} chunk-uri, {len(jpeg) // 1024} KB/cadru")
 
