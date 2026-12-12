@@ -51,7 +51,7 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 | `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40, "conflict": false, "screen_time": 12.5}]}` (`conflict` = două telefoane pe același număr; `screen_time` = secunde live) |
 | `GET /frame/1.jpg` | ultimul cadru al camerei 1 |
 | `GET /live.jpg` | cadrul camerei live (pentru proiector) |
-| `POST /record?action=start` / `stop` | pornește / oprește înregistrarea (fără sunet) |
+| `POST /record?action=start` / `stop` | pornește / oprește înregistrarea; exportul include audio AAC și pistele WAV separate |
 | `GET /record` | `{"recording": false, "seconds": 12.3, "download": "/recording.zip", "error": null}` |
 | `GET /join` (`?wide=1`, `?rtc=1`) | dă telefonului primul număr liber; un link pentru oricâte camere |
 | `POST /wide?cam=4` | camera cu cadrul larg (`0` = niciuna) |

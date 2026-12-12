@@ -50,6 +50,7 @@ PROFILES = {
 
 lock = threading.Lock()
 cameras = {}  # id -> {"jpeg", "voice", "time"}
+audio_history = {}  # id -> PCM chunks (timestamp, int16 mono, sample rate)
 faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
@@ -88,7 +89,14 @@ def record_sources():
     return shot["live"], {cam: jpeg for cam, jpeg in jpegs.items() if jpeg}, info
 
 
-recorder = Recorder(record_sources)
+def record_audio(start, end):
+    """Returnează audio-ul primit în timpul înregistrării, fără să-l consume."""
+    with lock:
+        return {cam: list(chunks) for cam, chunks in audio_history.items()
+                if any(start - 0.25 <= taken <= end + 0.25 for taken, _, _ in chunks)}
+
+
+recorder = Recorder(record_sources, record_audio)
 
 
 def ingest(cam, jpeg, level, rtt, ip="webrtc"):
@@ -113,6 +121,13 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
         frames.append((now - rtt / 2000, jpeg))  # momentul aproximativ al filmării
         smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
         cameras[cam] = {"jpeg": jpeg, "voice": voice, "time": now, "rtt": smooth, "frames": frames}
+
+
+def ingest_audio(cam, samples, sample_rate, taken):
+    """Păstrează PCM-ul original pentru export; nivelul RMS rămâne separat pentru regie."""
+    with lock:
+        chunks = audio_history.setdefault(cam, deque(maxlen=6000))  # ~2 minute la 20 ms
+        chunks.append((taken, samples.copy(), int(sample_rate)))
 
 
 def adapt(rtts, now):
@@ -388,7 +403,7 @@ def main():
     context.load_cert_chain(*certificate())
     server = Server((HOST, PORT), Handler)
     if rtc:
-        rtc.start(ingest)
+        rtc.start(ingest, ingest_audio)
     for job in (analyze_faces, direct):
         threading.Thread(target=job, daemon=True).start()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul

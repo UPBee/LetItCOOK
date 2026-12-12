@@ -34,7 +34,7 @@ async function open() {
   $('video').srcObject?.getTracks().forEach(t => t.stop());
   $('video').srcObject = await navigator.mediaDevices.getUserMedia({
     // fără "îmbunătățiri" automate, ca nivelurile să poată fi comparate
-    audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+    audio: { channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 }, autoGainControl: false, noiseSuppression: true, echoCancellation: true },
     video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 360 } },
   });
   await $('video').play();

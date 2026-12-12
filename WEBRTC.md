@@ -14,7 +14,8 @@ La **17:00** decidem: dacă 3 telefoane nu merg stabil pe WebRTC, facem demo-ul 
 ```
 telefon (/camera-rtc) ── POST /offer (semnalizare, HTTPS) ──> server.py ──> rtc.py
 telefon ═══ video + audio (WebRTC, direct în rețea) ═════════════════════> rtc.py
-rtc.py ── on_frame(cam, jpeg, level, rtt) ──> server.ingest() ──> regie, FACS, dashboard, export
+rtc.py ── on_frame(...) ──> server.ingest() ──> regie, FACS, dashboard
+     └── PCM mono 48 kHz + timestamp ──> recorder ──> WAV/AAC sincronizat cu exportul
 ```
 
 Restul aplicației nu se schimbă: tot ce vine după `ingest()` e ca acum. Biblioteca: `aiortc` (Python),
@@ -35,7 +36,7 @@ def command(cam: int, text: str) -> bool:      # trimite "flip" pe data channel;
 Semnalizare: `POST /offer?cam=1`, corp JSON `{"sdp": "...", "type": "offer"}`, răspuns la fel cu `answer`.
 Telefonul așteaptă terminarea ICE gathering înainte să trimită oferta. Pentru rețele în care UDP direct este blocat, serverul poate porni coturn și seta `TURN_URLS`, `TURN_USERNAME`, `TURN_PASSWORD`; pagina citește automat `/rtc-config`, iar aiortc folosește aceeași configurație.
 
-Captura cere `1920x1080 la 30 fps`; la `OverconstrainedError` sau lipsă de cameră compatibilă revine automat la `1280x720 la 30 fps`. Recorderul scrie masterul la `1920x1080/30 fps` și scalează cadrele HD fără să piardă sincronizarea.
+Captura cere `1920x1080 la 30 fps`; la `OverconstrainedError` sau lipsă de cameră compatibilă revine automat la `1280x720 la 30 fps`. Audio-ul este mono 48 kHz, cu echo cancellation și noise suppression în browser; serverul păstrează PCM-ul cu timestamp, generează piste separate pe cameră și face crossfade de 20 ms la tăieturi. Recorderul scrie masterul la `1920x1080/30 fps` fără să piardă sincronizarea.
 Data channel: îl creează telefonul, cu numele `control`.
 
 ## Cine ce face

@@ -1,4 +1,4 @@
-"""WebRTC: primește video + audio de la telefoane și le dă serverului ca JPEG + volum (WEBRTC.md).
+"""WebRTC: primește video + audio de la telefoane; JPEG pentru regie, PCM timestamp-uit pentru export (WEBRTC.md).
 
 Test: .venv/bin/python test_rtc.py
 """
@@ -30,15 +30,17 @@ def _ice_configuration():
 
 _loop = None
 _on_frame = None
+_on_audio = None
 _peers = {}     # cam -> RTCPeerConnection
 _channels = {}  # cam -> data channel "control"
 _audio = {}     # cam -> [suma pătratelor, număr de eșantioane] de la ultimul cadru
 
 
-def start(on_frame):
-    """Pornește bucla asyncio într-un fir separat. on_frame(cam, jpeg, level, rtt)."""
-    global _loop, _on_frame
+def start(on_frame, on_audio=None):
+    """Pornește bucla asyncio. Audio-ul e PCM mono timestamp-uit pentru recorder."""
+    global _loop, _on_frame, _on_audio
     _on_frame = on_frame
+    _on_audio = on_audio
     _loop = asyncio.new_event_loop()
     threading.Thread(target=_loop.run_forever, daemon=True, name="rtc").start()
 
@@ -115,9 +117,17 @@ async def _sound(cam, track):
             frame = await track.recv()
         except MediaStreamError:
             return
-        samples = frame.to_ndarray().astype(np.float32)
-        if frame.format.name.startswith("s16"):
-            samples /= 32768
+        raw = frame.to_ndarray()
+        samples = raw.astype(np.float32)
+        if not frame.format.name.startswith("s16"):
+            samples *= 32767
+        # Un singur canal pentru voce: mai puțin zgomot, aceeași fază la toate telefoanele.
+        if samples.ndim > 1:
+            samples = samples.mean(axis=0)
+        pcm = np.clip(samples, -32768, 32767).astype(np.int16)
+        normalized = pcm.astype(np.float32) / 32768
         acc = _audio.setdefault(cam, [0.0, 0])
-        acc[0] += float(np.square(samples).sum())
-        acc[1] += samples.size
+        acc[0] += float(np.square(normalized).sum())
+        acc[1] += normalized.size
+        if _on_audio:
+            _on_audio(cam, pcm, frame.sample_rate, time.monotonic())

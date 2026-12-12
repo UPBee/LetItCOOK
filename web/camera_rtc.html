@@ -45,7 +45,10 @@ async function openCamera(index = profileIndex) {
         height: { min: wanted.height, ideal: wanted.height, max: wanted.height },
         frameRate: { min: 30, ideal: 30, max: 30 },
       },
-      audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+      audio: {
+        channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 },
+        autoGainControl: false, noiseSuppression: true, echoCancellation: true,
+      },
     });
     profileIndex = index;
   } catch (error) {

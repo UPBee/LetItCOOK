@@ -38,7 +38,11 @@ class Tone(AudioStreamTrack):
 
 async def main():
     got = []
-    rtc.start(lambda cam, jpeg, level, rtt: got.append((time.monotonic(), cam, jpeg, level, rtt)))
+    audio = []
+    rtc.start(
+        lambda cam, jpeg, level, rtt: got.append((time.monotonic(), cam, jpeg, level, rtt)),
+        lambda cam, samples, rate, taken: audio.append((cam, samples, rate, taken)),
+    )
 
     phone = RTCPeerConnection()
     phone.addTrack(Video())
@@ -68,8 +72,9 @@ async def main():
     assert cam == 1 and image is not None, "JPEG invalid"
     levels = [g[3] for g in got[5:]]
     assert 0.2 < np.median(levels) < 0.5, f"volum {np.median(levels):.2f}, aștept ~0.35"
+    assert audio and audio[-1][1].dtype == np.int16 and audio[-1][2] > 0, "nu au ajuns PCM-urile audio"
     print(f"ok: {len(got)} cadre, {fps:.1f}/s, {image.shape[1]}x{image.shape[0]}, "
-          f"volum {np.median(levels):.2f}, {len(jpeg) // 1024} KB/cadru")
+          f"volum {np.median(levels):.2f}, audio {len(audio)} chunk-uri, {len(jpeg) // 1024} KB/cadru")
 
 
 if __name__ == "__main__":

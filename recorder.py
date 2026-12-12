@@ -1,15 +1,19 @@
-"""Înregistrare și export pentru editare (Premiere, DaVinci). Fără sunet.
+"""Înregistrare și export pentru editare (Premiere, DaVinci), cu audio sincronizat.
 
 Într-o înregistrare:
   cam1.mp4, cam2.mp4 ...  câte un fișier pe cameră, toate pornesc în același moment
   program.mp4             montajul regizorului (mereu camera live)
   timeline.xml, final.xml secvențe editabile pentru Premiere: piste multiple și marcaje (nle.py)
+  audio_cam*.wav, audio_program.wav, audio_final.wav piste PCM 48 kHz mono pentru editare
   markers*.*, timeline.edl, cuts.csv   marcaje și tăieturi pentru Resolve/Avid și ca tabel
 La cerere, din program.mp4: mov, webm, gif și vertical 9:16.
 """
 import json
+import shutil
+import subprocess
 import threading
 import time
+import wave
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -19,6 +23,7 @@ from montage import refine
 
 FPS = 30
 SIZE = (1920, 1080)  # master Full HD; camerele care nu pot 1080p sunt scalate în acest canvas
+AUDIO_RATE = 48000
 ROOT = Path(__file__).parent / "recordings"
 
 # format din adresă -> fișierul din folderul înregistrării
@@ -60,6 +65,80 @@ def open_writer(path, size):
         if out.isOpened():
             return out
     raise RuntimeError("nu pot scrie " + Path(path).name)
+
+
+def _audio_tracks(chunks_by_cam, started, ended):
+    """Pune chunk-urile PCM pe aceeași axă temporală cu filmarea."""
+    import numpy as np
+
+    total = max(0, round((ended - started) * AUDIO_RATE))
+    tracks = {}
+    for cam, chunks in chunks_by_cam.items():
+        out = np.zeros(total, dtype=np.int16)
+        for taken, samples, rate in chunks:
+            samples = np.asarray(samples, dtype=np.int16).reshape(-1)
+            if rate != AUDIO_RATE and len(samples):
+                x = np.linspace(0, 1, len(samples), endpoint=False)
+                y = np.linspace(0, 1, round(len(samples) * AUDIO_RATE / rate), endpoint=False)
+                samples = np.interp(y, x, samples).astype(np.int16)
+            a = round((taken - started) * AUDIO_RATE)
+            b = a + len(samples)
+            lo, hi = max(0, a), min(total, b)
+            if hi > lo:
+                out[lo:hi] = samples[lo - a:hi - a]
+        tracks[cam] = out
+    return tracks
+
+
+def _write_wav(path, samples):
+    import numpy as np
+
+    samples = np.asarray(samples, dtype=np.int16)
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(AUDIO_RATE)
+        out.writeframes(samples.tobytes())
+
+
+def _program_audio(tracks, cuts, total_frames):
+    import numpy as np
+
+    out = np.zeros(round(total_frames / FPS * AUDIO_RATE), dtype=np.int16)
+    fade = round(0.02 * AUDIO_RATE)  # 20 ms: fără click între camere
+    for start, end, cam in nle.segments(cuts, total_frames):
+        source = tracks.get(cam)
+        if source is None:
+            continue
+        a, b = round(start / FPS * AUDIO_RATE), round(end / FPS * AUDIO_RATE)
+        b = min(b, len(out))
+        if b <= a:
+            continue
+        length = min(b - a, len(source) - a)
+        if length <= 0:
+            continue
+        out[a:a + length] = source[a:a + length]
+        edge = min(fade, length // 2)
+        if edge:
+            out[a:a + edge] = (out[a:a + edge].astype(np.float32) * np.linspace(0, 1, edge)).astype(np.int16)
+            out[a + length - edge:a + length] = (out[a + length - edge:a + length].astype(np.float32) * np.linspace(1, 0, edge)).astype(np.int16)
+    return out
+
+
+def _mux_audio(video, audio):
+    """Mux AAC peste video-ul deja encodat, fără să recodeze imaginea."""
+    if not shutil.which("ffmpeg") or not audio.exists() or not video.exists():
+        return
+    temp = video.with_name("tmp-audio-" + video.name)
+    try:
+        subprocess.run([
+            "ffmpeg", "-loglevel", "error", "-y", "-i", str(video), "-i", str(audio),
+            "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
+            "-b:a", "160k", "-shortest", str(temp),
+        ], check=True, capture_output=True)
+        temp.replace(video)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def render(folder, cuts, total):
@@ -113,9 +192,10 @@ def convert(source, target, fmt):
 
 
 class Recorder:
-    def __init__(self, sources):
-        """sources() -> (camera_live, {camera: jpeg}, (scoruri, fețe, camera_largă))"""
+    def __init__(self, sources, audio_sources=None):
+        """sources() -> video; audio_sources(start, end) -> PCM chunk-uri pe cameră."""
         self.sources = sources
+        self.audio_sources = audio_sources
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
@@ -124,6 +204,7 @@ class Recorder:
         self.folder = previous[-1].with_suffix("") if previous else None
         self.frames = 0
         self.error = None
+        self.started_at = 0.0
 
     def export(self, fmt):
         """Calea fișierului în formatul cerut (convertit la prima cerere) sau None."""
@@ -151,6 +232,7 @@ class Recorder:
                 self.folder = ROOT / datetime.now().strftime("%Y%m%d-%H%M%S")
                 self.folder.mkdir(parents=True, exist_ok=True)
                 self.frames, self.error = 0, None
+                self.started_at = time.monotonic()
                 self.stopping.clear()
                 self.thread = threading.Thread(target=self._run, daemon=True)
                 self.thread.start()
@@ -189,7 +271,7 @@ class Recorder:
 
         try:
             writers["program"] = writer("program.mp4")
-            started = time.monotonic()
+            started = self.started_at
             while not self.stopping.is_set():
                 live, jpegs, (scores, faces, wide) = self.sources()
                 for cam, jpeg in jpegs.items():
@@ -218,6 +300,23 @@ class Recorder:
             for out in writers.values():
                 out.release()
 
+        # Audio-ul este scris după ce avem durata video, apoi este muxat fără să atingem imaginea.
+        audio_tracks = {}
+        if self.audio_sources:
+            try:
+                chunks = self.audio_sources(self.started_at, time.monotonic())
+                audio_tracks = _audio_tracks(chunks, self.started_at, time.monotonic())
+                for cam, samples in audio_tracks.items():
+                    _write_wav(self.folder / f"audio_cam{cam}.wav", samples)
+                if audio_tracks:
+                    live_audio = _program_audio(audio_tracks, cuts, self.frames)
+                    _write_wav(self.folder / "audio_program.wav", live_audio)
+                    for cam in audio_tracks:
+                        _mux_audio(self.folder / f"cam{cam}.mp4", self.folder / f"audio_cam{cam}.wav")
+                    _mux_audio(self.folder / "program.mp4", self.folder / "audio_program.wav")
+            except Exception as e:
+                print("audio export:", repr(e))
+
         def save(name, text):
             (self.folder / name).write_text(text, encoding="utf-8")
 
@@ -234,6 +333,9 @@ class Recorder:
             save("markers_resolve.edl", nle.resolve_markers(title, marks, FPS))
             save("CITESTE.txt", nle.GUIDE)
             render(self.folder, final, total)
+            if audio_tracks:
+                _write_wav(self.folder / "audio_final.wav", _program_audio(audio_tracks, final, total))
+                _mux_audio(self.folder / "final.mp4", self.folder / "audio_final.wav")
         except Exception as e:
             self.error = repr(e)
             print("export:", self.error)
