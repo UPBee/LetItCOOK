@@ -19,7 +19,10 @@ from datetime import datetime
 from pathlib import Path
 
 import nle
-from montage import refine
+try:
+    from ai.edit import refine  # același regizor ca în live, pe tot filmul
+except ImportError:  # fără numpy
+    from montage import refine
 
 FPS = 30
 SIZE = (1920, 1080)  # master Full HD; camerele care nu pot 1080p sunt scalate în acest canvas
@@ -86,7 +89,7 @@ def _audio_tracks(chunks_by_cam, started, ended):
             b = a + len(samples)
             # PTS-urile sunt continue. Dacă există un mic gol, interpolăm între margini
             # în loc să inserăm tăcere digitală; asta elimină pocniturile/robotizarea.
-            if a > previous_end and previous_end > 0 and a - previous_end <= round(.25 * AUDIO_RATE):
+            if a > previous_end and previous_end > 0 and a - previous_end <= round(.25 * AUDIO_RATE) and a <= total:
                 gap = a - previous_end
                 out[previous_end:a] = np.linspace(out[previous_end - 1], samples[0], gap, dtype=np.float64).astype(np.int16)
             if a < previous_end:

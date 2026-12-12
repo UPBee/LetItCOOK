@@ -24,7 +24,12 @@ try:
     from ai import scene  # cere numpy; fără .venv serverul merge fără analiza feței
 except ModuleNotFoundError:
     scene = None
-from montage import Editor
+try:
+    from ai.edit import LAG, Editor  # regizorul cu buffer (ai/edit.py): decide pentru acum - LAG, văzând LAG s în viitor
+except ImportError:  # fără numpy: regizorul vechi, fără buffer
+    from montage import Editor
+    LAG = 0.0
+LAG = float(os.environ.get("LAG", LAG))  # LAG=60 python server.py pentru un buffer mai lung
 from recorder import FILES, Recorder
 
 try:
@@ -61,7 +66,7 @@ faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
-editor = Editor()
+editor = Editor(LAG) if LAG else Editor()
 wide = None   # camera cu cadrul larg (toți în imagine), aleasă de om
 wide_guess = None  # ghicită de ai/scene (≥2 fețe mici), folosită doar dacă omul n-a ales
 reserved = {}  # id -> când a fost dat prin /join
@@ -69,7 +74,9 @@ snapshot = {"live": None, "mode": "auto", "cameras": []}
 screen_time = {}  # id -> secunde petrecute live
 senders = {}      # id -> (ip, moment), ca să prindem două telefoane pe același număr
 conflicts = {}    # id -> momentul ultimului conflict
-delay = MIN_DELAY
+delay = LAG or MIN_DELAY  # cu buffer: fix, ca imaginea să se potrivească cu decizia regizorului
+FRAME_KEEP = int((max(LAG, MAX_DELAY) + 1.5) * 30)  # cadre păstrate pe cameră (30 fps)
+history = deque(maxlen=int((LAG + 3) / 0.1))  # (moment, scoruri, fețe, larg) la fiecare tick
 profile = "good"
 calm_since = 0.0  # de când ping-ul permite o calitate mai bună
 heard = {}        # id -> ultimul moment cu sunet (volum > 0)
@@ -118,9 +125,17 @@ def preview(jpeg, width, quality):
 
 
 def record_sources():
+    """Cadrele de acum `delay` secunde, cu scorurile de atunci: montajul final le vrea aliniate."""
     shot = snapshot
     jpegs = {c["id"]: frame_at(c["id"]) for c in shot["cameras"]}
-    info = ({c["id"]: c["score"] for c in shot["cameras"]}, {c["id"]: c["face"] for c in shot["cameras"]}, shot["wide"])
+    now_scores, now_faces = {c["id"]: c["score"] for c in shot["cameras"]}, {c["id"]: c["face"] for c in shot["cameras"]}
+    target = time.monotonic() - delay
+    with lock:
+        past = next((h for h in reversed(history) if h[0] <= target), None)
+    if past:  # o cameră venită de mai puțin de `delay` secunde ia scorul de acum
+        info = ({**now_scores, **past[1]}, {**now_faces, **past[2]}, past[3])
+    else:
+        info = (now_scores, now_faces, shot["wide"])
     return shot["live"], {cam: jpeg for cam, jpeg in jpegs.items() if jpeg}, info
 
 
@@ -128,17 +143,21 @@ def record_audio(start, end):
     """Returnează audio-ul primit în timpul înregistrării, fără să-l consume."""
     global audio_capture
     with lock:
-        result = {cam: list(chunks) for cam, chunks in audio_history.items()
-                  if any(start - 0.25 <= taken <= end + 0.25 for taken, _, _ in chunks)}
+        # mutat cu `delay`, ca imaginea: cadrul înregistrat la t e filmat la t - delay
+        result = {cam: [(taken + delay, pcm, rate) for taken, pcm, rate in chunks
+                        if start - 0.25 <= taken + delay <= end + 0.25] for cam, chunks in audio_history.items()}
+        result = {cam: chunks for cam, chunks in result.items() if chunks}
         audio_capture = False
         return result
 
 
 def begin_audio_recording(start):
-    """Pornește o captură audio nouă; nu moștenim audio dinainte de REC."""
+    """Pornește o captură audio nouă; păstrăm doar ultimele `delay` secunde, cele ale primelor cadre."""
     global audio_capture
     with lock:
-        audio_history.clear()
+        for chunks in audio_history.values():
+            while chunks and chunks[0][0] < start - delay - 0.25:
+                chunks.popleft()
         audio_capture = True
 
 
@@ -170,7 +189,7 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
             muted.add(cam)
             print(f"ATENȚIE: camera {cam} nu trimite sunet. Redeschideți pagina și permiteți microfonul.")
         old = cameras.get(cam)
-        frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
+        frames = old["frames"] if old else deque(maxlen=FRAME_KEEP)
         frames.append((now - rtt / 2000, jpeg))  # momentul aproximativ al filmării
         smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
         size = jpeg_size(jpeg)
@@ -182,10 +201,12 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
 def ingest_audio(cam, samples, sample_rate, taken):
     """Păstrează PCM-ul original pentru export; nivelul RMS rămâne separat pentru regie."""
     with lock:
-        if audio_capture:
-            # Fără maxlen în timpul REC: durata audio trebuie să fie egală cu durata video.
-            chunks = audio_history.setdefault(cam, deque())
-            chunks.append((taken, samples.copy(), int(sample_rate)))
+        # Fără maxlen în timpul REC: durata audio trebuie să fie egală cu durata video.
+        # În rest păstrăm ultimele `delay` secunde: primele cadre ale unei înregistrări sunt de atunci.
+        chunks = audio_history.setdefault(cam, deque())
+        chunks.append((taken, samples.copy(), int(sample_rate)))
+        while not audio_capture and chunks and chunks[0][0] < taken - delay - 1:
+            chunks.popleft()
 
 
 def adapt(rtts, now):
@@ -193,7 +214,8 @@ def adapt(rtts, now):
     global delay, profile, calm_since
     worst = max(rtts, default=0)
     target = min(MAX_DELAY, max(MIN_DELAY, worst / 2000 + JITTER))
-    delay += (target - delay) * 0.05  # schimbare lină, fără salturi în video
+    if not LAG:  # cu buffer, întârzierea rămâne LAG
+        delay += (target - delay) * 0.05  # schimbare lină, fără salturi în video
     wanted = "low" if worst > 500 or len(rtts) > 8 else "medium" if worst > 250 or len(rtts) > 4 else "good"
     order = list(PROFILES)
     if order.index(wanted) >= order.index(profile):  # mai slab: imediat
@@ -232,6 +254,7 @@ def tick(dt=0.0):
             screen_time[live] = screen_time.get(live, 0.0) + dt
         for c in active:
             c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
+        history.append((now, scores, {c["id"]: c["face"] for c in active}, wide_now))
         snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
                     "wide": wide_now, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
 

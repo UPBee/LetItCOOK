@@ -124,6 +124,7 @@ import http.client
 
 # înregistrare cu sursa reală din server, nu cu una inventată
 if "cv2" in globals():
+    server.cameras.pop(1)  # fără cadrele false de mai sus: cu buffer de LAG s, s-ar înregistra ele
     server.ingest(1, jpeg, 0.02, 0)
     cameras()
     real = recorder.Recorder(server.record_sources)
