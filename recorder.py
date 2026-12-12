@@ -17,8 +17,8 @@ from xml.sax.saxutils import escape
 
 from montage import refine
 
-FPS = 10
-SIZE = (640, 360)
+FPS = 15
+SIZE = (1280, 720)
 ROOT = Path(__file__).parent / "recordings"
 
 # format din adresă -> fișierul din folderul înregistrării
