@@ -141,9 +141,18 @@ def _program_audio(tracks, cuts, total_frames):
 
 def _mux_audio(video, audio):
     """Mux AAC peste video-ul deja encodat, fără să recodeze imaginea."""
-    if not shutil.which("ffmpeg") or not audio.exists() or not video.exists():
+    if not audio.exists() or not video.exists():
         return
     temp = video.with_name("tmp-audio-" + video.name)
+    if not shutil.which("ffmpeg"):  # fără ffmpeg instalat: PyAV (vine cu aiortc)
+        try:
+            _mux_av(video, audio, temp)
+            temp.replace(video)
+        except ImportError:
+            print("ATENȚIE: video fără sunet; lipsesc și ffmpeg și PyAV (pip install av). Sunetul e în audio_*.wav")
+        finally:
+            temp.unlink(missing_ok=True)
+        return
     try:
         subprocess.run([
             "ffmpeg", "-loglevel", "error", "-y", "-i", str(video), "-i", str(audio),
@@ -154,6 +163,46 @@ def _mux_audio(video, audio):
         temp.replace(video)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _mux_av(video, audio, temp):
+    """Ca ffmpeg mai sus: imaginea copiată fără recodare, sunetul din WAV codat AAC."""
+    import wave
+
+    import av
+    import numpy as np
+
+    with wave.open(str(audio)) as w:
+        rate = w.getframerate()
+        pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+    with av.open(str(video)) as src, av.open(str(temp), "w", format="mov" if video.suffix == ".mov" else "mp4") as dst:
+        vin = src.streams.video[0]
+        vout = dst.add_stream_from_template(vin)
+        aout = dst.add_stream("aac", rate=rate, layout="mono")
+        aout.bit_rate = 192000
+        seconds = float(vin.duration * vin.time_base) if vin.duration else len(pcm) / rate
+        pcm = pcm[:round(seconds * rate)]  # ca -shortest
+        packets = (p for p in src.demux(vin) if p.dts is not None)
+        step, sent = 1024, 0
+        for packet in packets:
+            # sunetul merge alături de imagine (intercalat), nu tot la final
+            until = min(len(pcm), round(float(packet.dts * packet.time_base) * rate) + rate)
+            while sent < until:
+                frame = av.AudioFrame.from_ndarray(pcm[sent:sent + step].reshape(1, -1), format="s16", layout="mono")
+                frame.sample_rate, frame.pts = rate, sent
+                for out in aout.encode(frame):
+                    dst.mux(out)
+                sent += step
+            packet.stream = vout
+            dst.mux(packet)
+        while sent < len(pcm):
+            frame = av.AudioFrame.from_ndarray(pcm[sent:sent + step].reshape(1, -1), format="s16", layout="mono")
+            frame.sample_rate, frame.pts = rate, sent
+            for out in aout.encode(frame):
+                dst.mux(out)
+            sent += step
+        for out in aout.encode(None):
+            dst.mux(out)
 
 
 def render(folder, cuts, total):
@@ -234,6 +283,8 @@ class Recorder:
             target, source = self.folder / FILES[fmt], self.folder / FILES["mp4"]
             if not target.exists() and fmt not in MADE_AT_STOP and source.exists():
                 convert(source, target, fmt)
+                if fmt in ("mov", "vertical.mp4"):  # OpenCV scrie doar imaginea
+                    _mux_audio(target, self.folder / "audio_program.wav")
             return target if target.exists() else None
 
     def status(self):
