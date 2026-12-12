@@ -75,7 +75,8 @@ def _audio_tracks(chunks_by_cam, started, ended):
     tracks = {}
     for cam, chunks in chunks_by_cam.items():
         out = np.zeros(total, dtype=np.int16)
-        for taken, samples, rate in chunks:
+        previous_end = 0
+        for taken, samples, rate in sorted(chunks, key=lambda item: item[0]):
             samples = np.asarray(samples, dtype=np.int16).reshape(-1)
             if rate != AUDIO_RATE and len(samples):
                 x = np.linspace(0, 1, len(samples), endpoint=False)
@@ -83,9 +84,19 @@ def _audio_tracks(chunks_by_cam, started, ended):
                 samples = np.interp(y, x, samples).astype(np.int16)
             a = round((taken - started) * AUDIO_RATE)
             b = a + len(samples)
+            # PTS-urile sunt continue. Dacă există un mic gol, interpolăm între margini
+            # în loc să inserăm tăcere digitală; asta elimină pocniturile/robotizarea.
+            if a > previous_end and previous_end > 0 and a - previous_end <= round(.25 * AUDIO_RATE):
+                gap = a - previous_end
+                out[previous_end:a] = np.linspace(out[previous_end - 1], samples[0], gap, dtype=np.float64).astype(np.int16)
+            if a < previous_end:
+                samples = samples[previous_end - a:]
+                a = previous_end
+                b = a + len(samples)
             lo, hi = max(0, a), min(total, b)
             if hi > lo:
                 out[lo:hi] = samples[lo - a:hi - a]
+                previous_end = max(previous_end, hi)
         tracks[cam] = out
     return tracks
 
@@ -134,7 +145,8 @@ def _mux_audio(video, audio):
         subprocess.run([
             "ffmpeg", "-loglevel", "error", "-y", "-i", str(video), "-i", str(audio),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac",
-            "-b:a", "160k", "-shortest", str(temp),
+            "-b:a", "192k", "-ar", str(AUDIO_RATE), "-ac", "1",
+            "-af", "aresample=async=1:first_pts=0", "-shortest", str(temp),
         ], check=True, capture_output=True)
         temp.replace(video)
     finally:

@@ -47,7 +47,9 @@ async function openCamera(index = profileIndex) {
       },
       audio: {
         channelCount: { ideal: 1 }, sampleRate: { ideal: 48000 },
-        autoGainControl: false, noiseSuppression: true, echoCancellation: true,
+        // Păstrăm semnalul natural pentru export; telefonul nu redă programul local,
+        // deci procesarea agresivă ar adăuga artefacte robotizate.
+        autoGainControl: false, noiseSuppression: false, echoCancellation: false,
       },
     });
     profileIndex = index;

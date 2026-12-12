@@ -34,6 +34,7 @@ _on_audio = None
 _peers = {}     # cam -> RTCPeerConnection
 _channels = {}  # cam -> data channel "control"
 _audio = {}     # cam -> [suma pătratelor, număr de eșantioane] de la ultimul cadru
+_audio_epoch = {}  # cam -> ceas monotonic pentru pts=0 al track-ului audio
 
 
 def start(on_frame, on_audio=None):
@@ -64,6 +65,7 @@ async def _offer(cam, sdp, type):
         await old.close()  # telefonul s-a reconectat
     pc = _peers[cam] = RTCPeerConnection(configuration=_ice_configuration())
     _audio[cam] = [0.0, 0]
+    _audio_epoch.pop(cam, None)
 
     @pc.on("datachannel")
     def on_channel(channel):
@@ -130,4 +132,12 @@ async def _sound(cam, track):
         acc[0] += float(np.square(normalized).sum())
         acc[1] += normalized.size
         if _on_audio:
-            _on_audio(cam, pcm, frame.sample_rate, time.monotonic())
+            # Nu folosim momentul sosirii: jitter-ul de rețea ar introduce goluri și dubluri.
+            # RTP/PTS este ceasul media stabil al track-ului.
+            pts_time = float(frame.pts * frame.time_base) if frame.pts is not None and frame.time_base else None
+            if pts_time is None:
+                taken = time.monotonic()
+            else:
+                epoch = _audio_epoch.setdefault(cam, time.monotonic() - pts_time)
+                taken = epoch + pts_time
+            _on_audio(cam, pcm, frame.sample_rate, taken)
