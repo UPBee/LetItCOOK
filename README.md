@@ -1,3 +1,31 @@
+<p align="center"><img src="site/assets/patricut-logo.png" height="90" alt="PatriCut"></p>
+
+<h1 align="center">PatriCut · Shoot now. Edit already.</h1>
+
+<p align="center">
+Phones become a multi-camera studio. An AI director cuts to whoever is speaking, live,<br>
+and when the shoot ends you already have the video and an editor-ready Premiere / DaVinci project.
+</p>
+
+<p align="center">
+<a href="https://clenci21.github.io/hackstage-hackathon/"><b>🌐 Website</b></a> ·
+<a href="https://clenci21.github.io/hackstage-hackathon/#idea"><b>▶ The idea (video)</b></a> ·
+<a href="https://clenci21.github.io/hackstage-hackathon/#demo"><b>▶ Live demo (video)</b></a>
+</p>
+
+<p align="center"><img src="site/assets/dashboard.jpg" alt="PatriCut Studio: three phone cameras, the program monitor and the director inspector"></p>
+
+<table>
+<tr>
+<td width="50%"><img src="site/assets/regie.jpg" alt="How the director decides, live"><br><b>How the director decides, live</b>: the reason for every cut, faces that speak, and the plan for the next 5 s.</td>
+<td width="50%"><img src="site/assets/cut-wide.jpg" alt="Wide shot"><br><img src="site/assets/cut-closeup.jpg" alt="Close-up"><br><b>Nobody talks → wide. Someone talks → close-up.</b></td>
+</tr>
+</table>
+
+**How it works:** phones join with a link (WebRTC, 1080p + mic) → faces (YuNet, MediaPipe) → AI director (Light-ASD lip + voice, Viterbi plan 5 s ahead) → live cut recorded in sync → export MP4, vertical 9:16, Premiere XML, DaVinci EDL and markers.
+
+---
+
 # hackstage-hackathon
 
 Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
