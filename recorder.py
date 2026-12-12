@@ -4,6 +4,8 @@
   cam1.mp4, cam2.mp4 ...  câte un fișier pe cameră, toate pornesc în același moment
   program.mp4             montajul regizorului (mereu camera live)
   timeline.xml            aceleași tăieturi, ca secvență editabilă (Final Cut Pro XML)
+  timeline.edl, cuts.csv  tăieturile pentru DaVinci/Avid și ca tabel
+La cerere, din program.mp4: mov, webm, gif și vertical 9:16.
 """
 import threading
 import time
@@ -15,6 +17,84 @@ from xml.sax.saxutils import escape
 FPS = 10
 SIZE = (640, 360)
 ROOT = Path(__file__).parent / "recordings"
+
+# format din adresă -> fișierul din folderul înregistrării
+FILES = {"mp4": "program.mp4", "mov": "program.mov", "webm": "program.webm", "gif": "program.gif",
+         "vertical.mp4": "vertical.mp4", "edl": "timeline.edl", "csv": "cuts.csv"}
+VERTICAL = (720, 1280)  # TikTok / Reels
+GIF_SECONDS = 10
+
+
+def segments(cuts, total):
+    """[(start, end, camera)] în cadre."""
+    ends = [start for start, _ in cuts[1:]] + [total]
+    return [(start, end, cam) for (start, cam), end in zip(cuts, ends)]
+
+
+def edl(title, cuts, total):
+    """CMX3600 la 25 fps (DaVinci, Avid, Premiere). Sursa și montajul au același timecode."""
+    def tc(frame):
+        f = round(frame * 25 / FPS)
+        return f"{f // 90000:02}:{f // 1500 % 60:02}:{f // 25 % 60:02}:{f % 25:02}"
+
+    lines = [f"TITLE: {title}", "FCM: NON-DROP FRAME", ""]
+    for i, (start, end, cam) in enumerate(segments(cuts, total), 1):
+        lines.append(f"{i:03}  AX       V     C        {tc(start)} {tc(end)} {tc(start)} {tc(end)}")
+        lines.append(f"* FROM CLIP NAME: cam{cam}.mp4")
+    return "\n".join(lines) + "\n"
+
+
+def csv(cuts, total):
+    rows = ["taietura,camera,start_s,end_s,durata_s"]
+    for i, (start, end, cam) in enumerate(segments(cuts, total), 1):
+        rows.append(f"{i},{cam},{start / FPS:.1f},{end / FPS:.1f},{(end - start) / FPS:.1f}")
+    return "\n".join(rows) + "\n"
+
+
+def frames_of(path):
+    import cv2
+
+    video = cv2.VideoCapture(str(path))
+    try:
+        while True:
+            ok, frame = video.read()
+            if not ok:
+                return
+            yield frame
+    finally:
+        video.release()
+
+
+def convert(source, target, fmt):
+    """Face din program.mp4 formatul cerut. Scrie întâi alături, ca să nu rămână fișiere pe jumătate."""
+    import cv2
+
+    partial = target.with_name("tmp-" + target.name)
+    if fmt == "gif":  # scurt și mic: primele secunde, 5 cadre/s
+        from PIL import Image
+
+        images = []
+        for i, frame in enumerate(frames_of(source)):
+            if i >= GIF_SECONDS * FPS:
+                break
+            if i % 2 == 0:
+                images.append(Image.fromarray(cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2RGB)))
+        images[0].save(partial, save_all=True, append_images=images[1:], duration=200, loop=0)
+    else:
+        codec = {"mov": "avc1", "webm": "VP80", "vertical.mp4": "avc1"}[fmt]
+        size = VERTICAL if fmt == "vertical.mp4" else SIZE
+        out = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*codec), FPS, size)
+        if not out.isOpened():
+            raise RuntimeError(f"nu pot scrie {fmt}")
+        for frame in frames_of(source):
+            if fmt == "vertical.mp4":  # decupăm mijlocul 9:16
+                height, width = frame.shape[:2]
+                crop = height * 9 // 16
+                left = (width - crop) // 2
+                frame = cv2.resize(frame[:, left:left + crop], size)
+            out.write(frame)
+        out.release()
+    partial.replace(target)
 
 
 def timeline_xml(folder, cuts, total):
@@ -52,6 +132,19 @@ class Recorder:
         self.folder = previous[-1].with_suffix("") if previous else None
         self.frames = 0
         self.error = None
+
+    def export(self, fmt):
+        """Calea fișierului în formatul cerut (convertit la prima cerere) sau None."""
+        with self.lock:
+            if self.status()["recording"] or not self.folder:
+                return None
+            if fmt == "zip":
+                archive = self.folder.with_suffix(".zip")
+                return archive if archive.exists() else None
+            target, source = self.folder / FILES[fmt], self.folder / FILES["mp4"]
+            if not target.exists() and fmt not in ("mp4", "edl", "csv") and source.exists():
+                convert(source, target, fmt)
+            return target if target.exists() else None
 
     def status(self):
         active = bool(self.thread and self.thread.is_alive())
@@ -137,6 +230,8 @@ class Recorder:
             for out in writers.values():
                 out.release()
 
+        (self.folder / "timeline.edl").write_text(edl(self.folder.name, cuts, self.frames), encoding="utf-8")
+        (self.folder / "cuts.csv").write_text(csv(cuts, self.frames), encoding="utf-8")
         (self.folder / "timeline.xml").write_text(timeline_xml(self.folder, cuts, self.frames), encoding="utf-8")
         archive = self.folder.with_suffix(".zip")
         partial = self.folder.with_suffix(".part")
