@@ -204,11 +204,12 @@ def convert(source, target, fmt):
 
 
 class Recorder:
-    def __init__(self, sources, audio_sources=None, boring_source=None):
+    def __init__(self, sources, audio_sources=None, boring_source=None, audio_start=None):
         """sources() -> video; audio_sources(start, end) -> PCM chunk-uri pe cameră."""
         self.sources = sources
         self.audio_sources = audio_sources
         self.boring_source = boring_source  # boring(now) -> [(început, sfârșit)] în ceasul monotonic
+        self.audio_start = audio_start
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
@@ -246,6 +247,8 @@ class Recorder:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 self.frames, self.error = 0, None
                 self.started_at = time.monotonic()
+                if self.audio_start:
+                    self.audio_start(self.started_at)
                 self.stopping.clear()
                 self.thread = threading.Thread(target=self._run, daemon=True)
                 self.thread.start()

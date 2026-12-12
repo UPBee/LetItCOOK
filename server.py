@@ -51,6 +51,7 @@ PROFILES = {
 lock = threading.Lock()
 cameras = {}  # id -> {"jpeg", "voice", "time"}
 audio_history = {}  # id -> PCM chunks (timestamp, int16 mono, sample rate)
+audio_capture = False
 faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
@@ -92,9 +93,20 @@ def record_sources():
 
 def record_audio(start, end):
     """Returnează audio-ul primit în timpul înregistrării, fără să-l consume."""
+    global audio_capture
     with lock:
-        return {cam: list(chunks) for cam, chunks in audio_history.items()
-                if any(start - 0.25 <= taken <= end + 0.25 for taken, _, _ in chunks)}
+        result = {cam: list(chunks) for cam, chunks in audio_history.items()
+                  if any(start - 0.25 <= taken <= end + 0.25 for taken, _, _ in chunks)}
+        audio_capture = False
+        return result
+
+
+def begin_audio_recording(start):
+    """Pornește o captură audio nouă; nu moștenim audio dinainte de REC."""
+    global audio_capture
+    with lock:
+        audio_history.clear()
+        audio_capture = True
 
 
 def record_boring(now):
@@ -102,7 +114,7 @@ def record_boring(now):
     return [(a + delay, b + delay) for a, b in scene.boring(now)]
 
 
-recorder = Recorder(record_sources, record_audio, record_boring)
+recorder = Recorder(record_sources, record_audio, record_boring, begin_audio_recording)
 
 
 def ingest(cam, jpeg, level, rtt, ip="webrtc"):
@@ -132,8 +144,10 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
 def ingest_audio(cam, samples, sample_rate, taken):
     """Păstrează PCM-ul original pentru export; nivelul RMS rămâne separat pentru regie."""
     with lock:
-        chunks = audio_history.setdefault(cam, deque(maxlen=6000))  # ~2 minute la 20 ms
-        chunks.append((taken, samples.copy(), int(sample_rate)))
+        if audio_capture:
+            # Fără maxlen în timpul REC: durata audio trebuie să fie egală cu durata video.
+            chunks = audio_history.setdefault(cam, deque())
+            chunks.append((taken, samples.copy(), int(sample_rate)))
 
 
 def adapt(rtts, now):
