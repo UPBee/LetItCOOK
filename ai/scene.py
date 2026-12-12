@@ -19,6 +19,11 @@ from pathlib import Path
 
 import numpy as np
 
+try:  # Light-ASD (audio+față); fără torch totul merge ca înainte
+    from ai import asd
+except Exception:
+    asd = None
+
 WINDOW = 2.0          # secunde analizate pentru ritm și corelație
 RATE = 20             # Hz, grila pe care se compară gura și sunetul
 LEAD = 0.3            # gura vine cu până la atât înaintea vocii
@@ -126,8 +131,16 @@ def measure(entry, now, times):
             "yawn_margin": min(recent) if len(recent) >= 3 else None, "yaw": hist[-1][1]["yaw"]}
 
 
-def probability(raw):
-    """Probabilitatea că fața vorbește, 0..1, din măsurătorile brute și pragurile curente."""
+def _asd_ok():
+    try:
+        return asd is not None and asd.available()
+    except Exception:
+        return False
+
+
+def probability(raw, a=None):
+    """Probabilitatea că fața vorbește, 0..1, din măsurătorile brute și pragurile curente.
+    `a` = scorul Light-ASD (0..1) sau None; dacă există, înlocuiește dovada vizuală făcută de mână."""
     if raw is None:
         return 0.0, {}
     rhythm = min(1.0, raw["rhythm_rms"] / RHYTHM_FULL)
@@ -135,12 +148,14 @@ def probability(raw):
     visual = W_RHYTHM * rhythm + (1 - W_RHYTHM) * artic
     yawn = raw["yawn_margin"] is not None and raw["yawn_margin"] > YAWN_OPEN
     chew = raw["chew_rms"] > 0.3 * RHYTHM_FULL and raw["chew_rms"] > CHEW_RATIO * raw["rhythm_rms"] and artic < 0.3
-    if yawn:
+    if a is not None:
+        visual = a
+    elif yawn:
         visual = 0.0
     elif chew:
         visual *= 0.3
     front = min(1.0, max(0.0, (FRONT_ZERO - abs(raw["yaw"])) / max(1e-6, FRONT_ZERO - FRONT_OK)))
-    return visual * front, {"V": visual, "rhythm": rhythm, "artic": artic, "yawn": yawn, "chew": chew, "front": front}
+    return visual * front, {"V": visual, "A": a, "rhythm": rhythm, "artic": artic, "yawn": yawn, "chew": chew, "front": front}
 
 
 def _mouth(entry, times):
@@ -228,14 +243,20 @@ def add(cam, stamp, data):
     with _lock:
         now = stamp
         seen = []
+        asd_on = _asd_ok()
         for f in data["faces"]:
             key = (cam, f["id"])
             entry = _faces.setdefault(key, {"hist": deque(maxlen=RATE * 3 * 2), "state": False, "since": now,
                                             "p": 0.0, "reaction": 0.0})
+            crop = f.pop("crop", None)  # 50 KB: nu intră în istoric
             entry["hist"].append((now, f))
+            if crop is not None and asd_on:
+                asd.add_face(cam, f["id"], now, crop)
             seen.append(f["id"])
         for key in [k for k, e in _faces.items() if now - e["hist"][-1][0] > LOST]:
             del _faces[key]
+            if asd_on:
+                asd.forget(*key)
 
         small = [f for f in data["faces"] if f["size"] < WIDE_SIZE]
         cam_state = _cams.setdefault(cam, {"wide_votes": deque(maxlen=RATE * 2)})
@@ -255,7 +276,7 @@ def add(cam, stamp, data):
             mouth = entry["hist"][-1][1]["open"]
             entry["rest"] = min(mouth, entry.get("rest", mouth) + (mouth - entry.get("rest", mouth)) * 0.002)
             raw = measure(entry, now, times)
-            p, detail = probability(raw)
+            p, detail = probability(raw, asd.score(cam, fid, now) if asd_on else None)
             entry["state"], entry["since"], changed = hysteresis(entry["state"], entry["since"], p, now)
             if changed and entry["state"]:
                 entry["onset"] = now - DETECT_LAG  # când a început probabil să vorbească (pentru tăietură)
@@ -321,7 +342,7 @@ def snapshot():
             out[f"{cam}:{fid}"] = {"cam": cam, "id": fid, "size": r(f["size"]), "x": r(f["x"]), "p": r(e["p"]),
                                    "speaking": e["state"], "reaction": r(e["reaction"]), "laugh": r(e.get("laugh", 0.0)),
                                    "blink": r(f["blink"]), "yaw": r(f["yaw"]),
-                                   "person": e.get("person"), "owner": e.get("owner"),
+                                   "person": e.get("person"), "A": e.get("detail", {}).get("A"), "owner": e.get("owner"),
                                    **{k: r(v) for k, v in e.get("detail", {}).items()},
                                    "raw": {k: r(v) for k, v in (e.get("raw") or {}).items()}}
         return out
@@ -333,6 +354,8 @@ def reset():
         for d in (_faces, _cams, _pairs):
             d.clear()
         _boring.clear()
+        if _asd_ok():
+            asd.reset()
         _wide, _quiet_since, _linked, _link_t = None, None, set(), -math.inf
 
 
@@ -414,4 +437,18 @@ if __name__ == "__main__":
     # 7) cam 1 pierde fața, A vorbește în continuare în cadrul larg: cam 1 ia scorul lui
     end = run(3, lambda t: studio(talk(t, 4.5), quiet(), cam1=False), start=end)
     assert score(1) > 0.4, score(1)
+    # 8) cu ASD: scorul modelului decide, nu gura (aceeași mișcare a gurii la ambele fețe)
+    class Fake:
+        available = staticmethod(lambda: True)
+        score = staticmethod(lambda cam, fid, now, window=1.0: 0.9 if fid == 1 else 0.05)
+        add_face = forget = reset = staticmethod(lambda *a, **k: None)
+    real, asd = asd, Fake
+    try:
+        reset()
+        run(3, lambda t: {1: [face(1, talk(t), shapes=[talk(t)] * 13)], 2: [face(2, talk(t), shapes=[talk(t)] * 13)]})
+        s = snapshot()
+        assert s["1:1"]["speaking"] and not s["2:2"]["speaking"] and s["1:1"]["A"] == 0.9, s
+    finally:
+        asd = real
+        reset()
     print("ok")
