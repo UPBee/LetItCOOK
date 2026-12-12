@@ -108,7 +108,10 @@ def viterbi(steps, cams, wide, start=None, t0=0.0, total=None):
 def counts(scores, wide):
     """Câți vorbesc (scor ≥ TALKING, fără cadrul larg) și câți râd (din ai/scene.py, dacă rulează)."""
     talking = sum((v or 0.0) >= TALKING for c, v in scores.items() if c != wide)
-    laughing = sum(e.get("laugh", 0.0) > LAUGH for e in scene._faces.values()) if scene else 0
+    if not scene:
+        return talking, 0
+    with scene._lock:  # același om în prim-plan și în cadrul larg râde o singură dată
+        laughing = len({e.get("person", k) for k, e in scene._faces.items() if e.get("laugh", 0.0) > LAUGH})
     return talking, laughing
 
 
