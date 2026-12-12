@@ -7,11 +7,14 @@ import os
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+
+from ai import director
 
 ROOT = Path(__file__).parent
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -19,20 +22,10 @@ PORT = int(os.environ.get("PORT", "8443"))
 MAX_FRAME = 2_000_000
 STALE_MS = 3000
 
-# Modulele AI sunt opționale: serverul merge și fără ele.
-try:
-    from ai.score import score
-except ImportError:
-    def score(cam, jpeg):
-        return 0.0
-try:
-    from ai.director import choose
-except ImportError:
-    def choose(scores, current):
-        return current if current in scores else min(scores, default=None)
-
 lock = threading.Lock()
-cameras = {}  # id -> {"jpeg", "score", "time"}
+cameras = {}  # id -> {"jpeg", "voice", "time"}
+faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
+manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
 
@@ -41,13 +34,52 @@ def state():
     global live
     now = time.monotonic()
     with lock:
-        active = [
-            {"id": cam, "score": c["score"], "age": int((now - c["time"]) * 1000)}
-            for cam, c in sorted(cameras.items())
-            if (now - c["time"]) * 1000 < STALE_MS
-        ]
-        live = choose({c["id"]: c["score"] for c in active}, live)
-        return {"live": live, "cameras": active}
+        active = []
+        for cam, c in sorted(cameras.items()):
+            age = int((now - c["time"]) * 1000)
+            if age >= STALE_MS:
+                continue
+            face = faces.get(cam)
+            # fără analiza feței contează doar vocea
+            score = c["voice"] if face is None else c["voice"] * (0.3 + 0.7 * face)
+            active.append({"id": cam, "voice": c["voice"], "face": face, "score": score, "age": age})
+        scores = {c["id"]: c["score"] for c in active}
+        live = director.choose(scores, live, now)
+        if manual in scores:
+            live = manual
+        return {"live": live, "mode": "auto" if manual is None else "manual", "cameras": active}
+
+
+def analyze_faces():
+    """Rulează analiza feței separat, pe cel mai nou cadru, ca să nu întârzie telefoanele."""
+    try:
+        from ai.face import analyze
+    except ModuleNotFoundError as e:
+        if e.name != "ai.face":
+            print("Analiza feței e oprită, lipsește:", e.name)
+        return
+    done = {}
+    while True:
+        with lock:
+            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items() if done.get(cam) != c["time"]]
+        for cam, jpeg, stamp in new:
+            done[cam] = stamp
+            try:
+                value = min(1.0, max(0.0, float(analyze(cam, jpeg))))
+            except Exception as e:
+                print(f"ai.face, camera {cam}: {e!r}")
+                time.sleep(1)
+                continue
+            with lock:
+                faces[cam] = value
+        time.sleep(0.02)
+
+
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # telefoane care închid conexiunea sau refuză certificatul: normal, fără traceback
+        if not isinstance(sys.exc_info()[1], (ssl.SSLError, ConnectionError, TimeoutError)):
+            super().handle_error(request, client_address)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -79,6 +111,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"error": "not found"}, status=404)
 
     def do_POST(self):
+        global manual
         url = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         length = int(self.headers.get("Content-Length") or 0)
@@ -87,13 +120,21 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "frame too big"}, status=413)
         body = self.rfile.read(length)
         cam = query.get("cam", "")
+        if url.path == "/live" and (cam == "auto" or cam.isdigit()):
+            with lock:
+                manual = None if cam == "auto" else int(cam)
+            return self.reply({"ok": True})
         if not cam.isdigit():
             return self.reply({"error": "cam must be a number"}, status=400)
         cam = int(cam)
         if url.path == "/frame" and body:
-            value = score(cam, body)
+            try:
+                level = min(1.0, max(0.0, float(query.get("level", 0))))
+            except ValueError:
+                level = 0.0
             with lock:
-                cameras[cam] = {"jpeg": body, "score": value, "time": time.monotonic()}
+                voice = director.loudness(cam, level)
+                cameras[cam] = {"jpeg": body, "voice": voice, "time": time.monotonic()}
                 command = commands.pop(cam, None)
             return self.reply({"command": command})
         if url.path == "/command" and query.get("action") == "flip":
@@ -130,7 +171,8 @@ def certificate():
 def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate())
-    server = ThreadingHTTPServer((HOST, PORT), Handler)
+    server = Server((HOST, PORT), Handler)
+    threading.Thread(target=analyze_faces, daemon=True).start()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()

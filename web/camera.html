@@ -23,16 +23,30 @@ const cam = Number(new URLSearchParams(location.search).get('cam')) || 1;
 const $ = id => document.getElementById(id);
 const canvas = document.createElement('canvas');
 let facing = 'environment';
+let audio, analyser, source;
+let peak = 0;  // cel mai tare moment de la ultimul cadru trimis
 
 $('title').textContent = 'Camera ' + cam;
 
 async function open() {
   $('video').srcObject?.getTracks().forEach(t => t.stop());
   $('video').srcObject = await navigator.mediaDevices.getUserMedia({
-    audio: false,
+    // fără "îmbunătățiri" automate, ca nivelurile să poată fi comparate
+    audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
     video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 360 } },
   });
   await $('video').play();
+  source?.disconnect();
+  source = audio.createMediaStreamSource($('video').srcObject);
+  source.connect(analyser);
+}
+
+// măsurăm doar volumul; sunetul nu pleacă de pe telefon
+function measure() {
+  const samples = new Float32Array(analyser.fftSize);
+  analyser.getFloatTimeDomainData(samples);
+  const rms = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+  peak = Math.max(peak, rms);
 }
 
 async function flip() {
@@ -48,7 +62,9 @@ async function send() {
   canvas.height = video.videoHeight * scale;
   canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
   const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.6));
-  const res = await fetch('/frame?cam=' + cam, { method: 'POST', body: blob, signal: AbortSignal.timeout(5000) });
+  const level = peak.toFixed(4);
+  peak = 0;
+  const res = await fetch(`/frame?cam=${cam}&level=${level}`, { method: 'POST', body: blob, signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error('server ' + res.status);
   const { command } = await res.json();
   $('status').textContent = 'Trimit către server';
@@ -72,6 +88,14 @@ document.addEventListener('visibilitychange', () => {
 
 $('start').onclick = async () => {
   $('start').disabled = true;
+  // iPhone pornește audio doar direct din apăsarea butonului
+  audio ??= new (window.AudioContext || window.webkitAudioContext)();
+  audio.resume();
+  if (!analyser) {
+    analyser = audio.createAnalyser();
+    analyser.fftSize = 2048;
+    setInterval(measure, 40);
+  }
   try {
     await open();
   } catch (e) {
