@@ -5,3 +5,4 @@
 - Urmează: reglez pragurile (`FULL_MOTION` în `face.py`, `HOLD`/`MIN_SCORE`/`MARGIN` în `director.py`) la testul cu telefoanele.
 - WebRTC (WEBRTC.md, pașii 1–3): `rtc.py` + `test_rtc.py` gata și testate, inclusiv cap-coadă cu `server.py`. `rtt` e 0 pe calea WebRTC. Urmează: CPU cu 3 fluxuri 720p.
 - Scor nou: `ai/face.py` dă interesul cadrului (vorbire, față spre cameră, reacție, mișcare în platou); `director.combine()` pune imaginea înaintea vocii. Așteaptă linia din `server.py` (cerută lui Victor în MESAJE.md). Bug „voice 100%” reparat în `director.loudness`.
+- Detecție nouă (16:00): `ai/face.features` + `ai/scene.py` (0.4·L + 0.4·S + 0.2·V, căscat/mestecat, reacții, plictisitor ≥ 5 s, cadru larg ghicit). Testat pe semnale simulate și printr-un proces de analiză, nu încă pe oameni. Activ după schimbarea din `server.py` cerută lui Victor. Urmează: `ai/edit.py` (Viterbi), calibrare.

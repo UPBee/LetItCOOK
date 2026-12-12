@@ -7,6 +7,8 @@ import math
 import time
 from collections import deque
 
+from ai import scene
+
 HOLD = 1.5        # secunde minime pe o cameră, ca imaginea să nu sară
 MIN_SCORE = 0.3   # sub atât considerăm că pe cameră nu se întâmplă nimic (fața nemișcată dă cel mult 0.25)
 MARGIN = 0.1      # cât trebuie să fie mai bună altă cameră ca să preia
@@ -34,11 +36,15 @@ def loudness(cam, level):
     raw = min(1.0, max(0.0, (20 * math.log10(levels[-1] / floor) - 6) / 24))
     # urcă repede, coboară încet, ca pauzele dintre cuvinte să nu conteze
     _smooth[cam] = old + (raw - old) * (0.5 if raw > old else 0.15)
+    scene.add_audio(cam, _heard[cam], level, _smooth[cam])
     return _smooth[cam]
 
 
 def combine(cam, voice, face):
     """Scorul camerei, 0..1. face = cât de interesant e cadrul (ai/face.py), None dacă nu rulează."""
+    detailed = scene.score(cam, time.monotonic())
+    if detailed is not None:
+        return detailed  # ai/scene.py: vorbire din sunet + gură (serverul trimite features)
     if face is None:
         return voice  # fără analiza imaginii rămâne doar vocea
     now = time.monotonic()
