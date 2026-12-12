@@ -1,74 +1,131 @@
-<p align="center"><img src="site/assets/patricut-logo.png" height="90" alt="PatriCut"></p>
+<p align="center"><img src="site/assets/patricut-logo.png" height="110" alt="PatriCut"></p>
 
-<h1 align="center">PatriCut · Shoot now. Edit already.</h1>
+<h1 align="center">Shoot now. Edit already.</h1>
 
-<p align="center">
-Every camera on set feeds one place. An AI director cuts to whoever is speaking, live,<br>
-and when the shoot ends you already have the video and an editor-ready Premiere / DaVinci project.
-</p>
+<p align="center"><b>PatriCut</b> · real-time audio &amp; video pre-processing for multi-camera shoots</p>
 
 <p align="center">
-<a href="https://clenci21.github.io/hackstage-hackathon/"><b>🌐 Website</b></a> ·
-<a href="https://clenci21.github.io/hackstage-hackathon/#idea"><b>▶ The idea (video)</b></a> ·
-<a href="https://clenci21.github.io/hackstage-hackathon/#demo"><b>▶ Live demo (video)</b></a>
+<a href="#-the-idea"><b>▶ The idea</b></a> &nbsp;·&nbsp;
+<a href="#-live-demo"><b>▶ Live demo</b></a> &nbsp;·&nbsp;
+<a href="https://clenci21.github.io/hackstage-hackathon/"><b>🌐 Website</b></a>
 </p>
 
-<p align="center"><img src="site/assets/dashboard.jpg" alt="PatriCut Studio: every camera, the program monitor and the director"></p>
+<p align="center"><img src="site/assets/dashboard.jpg" alt="PatriCut Studio: every camera, the program monitor and the AI director"></p>
 
-<table>
-<tr>
-<td width="50%"><img src="site/assets/regie.jpg" alt="How the director decides, live"><br><b>How the director decides, live</b>: the reason for every cut, faces that speak, and the plan for the next 5 s.</td>
-<td width="50%"><img src="site/assets/cut-wide.jpg" alt="Wide shot"><br><img src="site/assets/cut-closeup.jpg" alt="Close-up"><br><b>Nobody talks → wide. Someone talks → close-up.</b></td>
-</tr>
-</table>
-
-**How it works:** every camera and microphone on set → PatriCut sees who is talking → the AI director cuts live, a few seconds ahead → when filming ends: the finished video, a vertical cut and the Premiere / DaVinci project.
+<p align="center"><i>10 cameras. 1 editor. 0 chance of leaving on time.</i></p>
 
 ---
 
-# hackstage-hackathon
+## 😩 The post-production nightmare
 
-Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
+### The show ended. The suffering didn't.
 
-## Pornire
+Files arrive. Audio drifts. Timelines multiply. Hours of footage wait for one editor, and someone opens the wrong file.
 
-1. Mac-ul și telefoanele pe același hotspot.
-2. Prima dată: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-   Pentru telefoane din rețele cu UDP blocat, instalați TURN o singură dată: `brew install coturn`, apoi porniți-l din rădăcina proiectului: `/opt/homebrew/opt/coturn/bin/turnserver -c turnserver.conf -n`.
-   În alt terminal porniți aplicația cu `TURN_URLS='turn:IP_MAC:3478?transport=udp,turn:IP_MAC:3478?transport=tcp' TURN_USERNAME='regizor' TURN_PASSWORD='regizor-turn' .venv314/bin/python server.py`.
-   Fără TURN: `.venv/bin/python server.py` (fără pachete, `python3 server.py` merge doar pe voce)
-3. Pe Mac: `https://localhost:8443/`
-4. Pe fiecare telefon: adresa WebRTC „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”. WebRTC este obligatoriu pentru sunet; JPEG se deschide doar cu `?jpeg=1` și este fallback fără pistă audio.
+```text
+FINAL.mp4                 00:42:18
+FINAL_v2.mp4              00:42:18
+FINAL_ACTUAL.mp4          00:42:19
+FINAL_ACTUAL_REAL.mp4     00:42:18
+PLEASE_GOD_FINAL.mp4      ???
+```
 
-### Windows cu placă NVIDIA (laptopul lui Claudiu, RTX 5060)
+## 💡 The idea
 
-Totul rulează pe laptop: telefoanele se conectează la el, modelul de vorbire (Light-ASD) și detectorul de fețe (YuNet) merg pe CUDA.
+### What if post-production started before production ended?
 
-1. Python 3.12 de pe python.org (bifați „Add python.exe to PATH”). Driver NVIDIA la zi: `nvidia-smi` trebuie să arate „CUDA Version” 12.8 sau mai mare (RTX 50xx nu merge cu torch mai vechi de cu128).
-2. În folderul proiectului, în PowerShell:
-   ```
-   git switch main
-   git pull
-   py -3.12 -m venv .venv
-   .venv\Scripts\python -m pip install --upgrade pip
-   .venv\Scripts\pip install torch --index-url https://download.pytorch.org/whl/cu128
-   .venv\Scripts\pip install -r requirements.txt
-   ```
-3. Verificare rapidă, trebuie să scrie `True NVIDIA GeForce RTX 5060` și `CUDAExecutionProvider` în listă:
-   ```
-   .venv\Scripts\python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
-   .venv\Scripts\python -c "import onnxruntime as o; o.preload_dlls(); print(o.get_available_providers())"
-   ```
-4. Pornire: `.venv\Scripts\python server.py`. În terminal trebuie să apară `[asd] Light-ASD pe NVIDIA GeForce RTX 5060` (la prima voce primită) și `[face] YuNet pe CUDA` (o dată pe fiecare proces de analiză).
-5. Firewall: la prima pornire Windows întreabă dacă Python poate primi conexiuni: bifați „Private networks” și „Allow”. Fără asta telefoanele nu se conectează (8443 TCP, plus UDP pentru WebRTC).
-6. Laptopul pe același hotspot / Wi-Fi cu telefoanele; adresa pentru telefoane o scrie serverul la pornire.
+**PatriCut** connects every camera and microphone on set to an **AI director**. It watches every angle, cuts to whoever is speaking, live, and prepares an editor-ready project while you are still filming.
 
-Fără `openssl` instalat, certificatul HTTPS se face cu biblioteca `cryptography` (vine cu aiortc). Fără `ffmpeg`, sunetul se lipește în video cu PyAV (tot din aiortc).
-Reglaje din mediu: `ANALYSIS_FPS` (implicit 10 analize/s pe cameră), `LAG` (implicit 5 s), `FACE_DEVICE=cpu` (YuNet pe procesor).
+When the shoot wraps, the edit is already done.
 
-Înregistrare și export pentru Premiere: `https://localhost:8443/export`. Dezarhivați, apoi în Premiere: File → Import → `timeline.xml`.
+<p align="center"><a href="https://clenci21.github.io/hackstage-hackathon/#idea"><img src="site/assets/thumb-idea.jpg" width="80%" alt="Watch the idea"></a></p>
 
-WebRTC încearcă Full HD `1920×1080/30fps`; dacă telefonul nu oferă profilul, trece automat la `1280×720/30fps`. Masterul exportat este `1920×1080/30fps`.
+## ⚙️ How it works
 
-Dacă macOS întreabă dacă Python poate primi conexiuni, alegeți „Allow”.
-Oricine din aceeași rețea poate vedea camerele, deci folosiți hotspotul vostru.
+### Production in. Head start out.
+
+| | | |
+|:-:|---|---|
+| **01** | 🎥 **Cameras** | Every camera and microphone on set feeds PatriCut, already in sync. |
+| **02** | 🙂 **Faces** | It sees who is in each shot and who is talking, even in dark, colored stage light. |
+| **03** | 🎬 **AI director** | It picks the speaker's close-up or the wide shot, like an editor would, a few seconds ahead. |
+| **04** | ⏺ **Live cut** | The edit is recorded as it happens, with every angle and every sound kept. |
+| **05** | 📦 **Deliver** | The finished video, a vertical cut for social, and the project for Premiere or DaVinci. |
+
+## 🧠 The AI director
+
+### It cuts like an editor. And shows its work.
+
+The director doesn't just react. It looks a few seconds ahead, so the cut lands **just before** someone starts talking, not after. Every decision has a reason you can see live.
+
+<p align="center"><img src="site/assets/regie.jpg" alt="The director's brain, live: what is on air and why, what comes next, and the plan for the next seconds"></p>
+
+| Rule | The director… |
+|---|---|
+| 🗣 Someone speaks | goes to their close-up |
+| ⏩ Someone is about to speak | cuts just before they start |
+| 👥 Two talk at once | shows both on the wide shot |
+| 😄 The group laughs | goes wide to catch the reaction |
+| 🤫 Silence | goes back to the wide shot |
+| ⏱ Too fast | keeps every shot at least 2 s |
+| 🔄 Too long | changes after 10 s on the same face |
+
+<table>
+<tr>
+<td width="50%"><img src="site/assets/cut-wide.jpg" alt="Wide shot"><p align="center"><b>Nobody talks → wide</b></p></td>
+<td width="50%"><img src="site/assets/cut-closeup.jpg" alt="Close-up"><p align="center"><b>Someone talks → close-up</b></p></td>
+</tr>
+</table>
+
+## 🎬 Live demo
+
+### Three cameras. Zero editors.
+
+Three angles on a table, people talking. PatriCut switched cameras on its own, then exported the cut and the Premiere project the moment we pressed stop.
+
+<p align="center"><a href="https://clenci21.github.io/hackstage-hackathon/#demo"><img src="site/assets/thumb-demo.jpg" width="80%" alt="Watch the live demo"></a></p>
+
+<table>
+<tr>
+<td width="34%"><img src="site/assets/dashboard.jpg" alt="Studio dashboard"><p align="center"><b>Studio</b><br>every camera and the live program</p></td>
+<td width="33%"><img src="site/assets/regie.jpg" alt="How the director decides"><p align="center"><b>How it decides</b><br>a reason for every cut</p></td>
+<td width="33%"><img src="site/assets/export.jpg" alt="Export"><p align="center"><b>Export</b><br>video and editable project</p></td>
+</tr>
+</table>
+
+## 📦 One shoot. Multiple deliverables.
+
+| 01 · The video | 02 · The editable project | 03 · The source package |
+|---|---|---|
+| **Hit export.** A finished cut, with sound, for your next upload. | **Make it yours.** Keep cutting in Premiere Pro or DaVinci Resolve. Every cut is already there. | **Keep the takes.** Every angle and every microphone. Room for a better idea. |
+| MP4 · MOV · WebM · vertical 9:16 · GIF | Premiere XML timeline · EDL · Resolve markers | Camera files · WAV tracks · CSV cut list |
+
+## 🎯 Built for the next upload
+
+**Great content. Questionable deadlines.**
+
+| | |
+|---|---|
+| 🏆 **YouTube challenges** | Last to leave? The editor. |
+| 🎙 **Podcasts** | “One quick question.” Two hours later. |
+| 🎤 **Artist backstage** | The best take wasn't in the script. |
+| 📺 **Creator shows** | Everyone has a camera. Someone has to cut. |
+
+### Less waiting. More creating. Faster publishing.
+
+## 👥 Team
+
+| | |
+|---|---|
+| **Victor** | Director logic, recording &amp; export |
+| **Claudiu** | Streaming &amp; infrastructure |
+| **Patrick** | AI models: faces &amp; speakers |
+| **Frantu** | Studio dashboard |
+
+---
+
+<h2 align="center">We don't replace editors.<br>We replace their nightmares.</h2>
+
+<p align="center"><b>When filming ends, you're already ahead.</b></p>
+
+<p align="center"><sub>PatriCut · Hackstage Hackathon 2026 · <a href="PORNIRE.md">run it yourself</a></sub></p>

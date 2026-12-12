@@ -1,6 +1,6 @@
 mediapipe==1.4.0
 aiortc==1.17.2
-# Light-ASD (ai/asd.py). Windows cu placă NVIDIA: instalați ÎNTÂI torch din indexul cu128 (vezi README), apoi restul.
+# Light-ASD (ai/asd.py). Windows cu placă NVIDIA: instalați ÎNTÂI torch din indexul cu128 (vezi PORNIRE.md), apoi restul.
 torch
 scipy
 python_speech_features

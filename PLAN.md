@@ -39,7 +39,7 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 
 | Cine | Branch | Fișiere | Ce urmează |
 |---|---|---|---|
-| **Victor**: backend | `victor` | `server.py`, `recorder.py`, `web/export.html`, `test_server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
+| **Victor**: backend | `victor` | `server.py`, `recorder.py`, `web/export.html`, `test_server.py`, `README.md`, `PORNIRE.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
 | **Frantu**: interfață | `frantu` | `web/index.html`, `web/camera.html` | dashboard frumos, butoane Auto / manual |
 | **Claudiu**: AI | `claudiu` | `ai/`, `requirements.txt` | `ai/face.py` (FACS), reglat `ai/director.py` |
 
