@@ -55,7 +55,7 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 | `GET /record` | `{"recording": false, "seconds": 12.3, "download": "/recording.zip", "error": null}` |
 | `GET /join` (`?wide=1`, `?rtc=1`) | dă telefonului primul număr liber; un link pentru oricâte camere |
 | `POST /wide?cam=4` | camera cu cadrul larg (`0` = niciuna) |
-| `GET /recording.<format>` | `final.mp4`, `final.xml` (rafinate), `zip`, `mp4`, `mov`, `webm`, `gif`, `vertical.mp4`, `edl`, `csv` |
+| `GET /recording.<format>` | `final.mp4`, `final.xml` (rafinate), `markers.csv`, `markers.edl`, `zip`, `mp4`, `mov`, `webm`, `gif`, `vertical.mp4`, `edl`, `csv` |
 | `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
 | `POST /command?cam=1&action=flip` | camera față / spate |
 

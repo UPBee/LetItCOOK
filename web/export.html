@@ -16,11 +16,12 @@
 <button id="stop">■ Oprește</button>
 <p id="status"></p>
 <p id="downloads" hidden>
-  <b>Montaj rafinat (pentru predare)</b><br>
-  <a class="button" href="/recording.final.mp4">Final MP4</a>
-  <a class="button" href="/recording.final.xml">Final XML (Premiere)</a><br>
-  <b>Editare</b><br>
-  <a class="button" href="/recording.zip">Pachet complet (.zip)</a>
+  <b>Premiere Pro</b><br>
+  <a class="button" href="/recording.zip">Pachet Premiere (.zip)</a>
+  <a class="button" href="/recording.final.mp4">Montaj final (.mp4)</a><br>
+  <b>Alte programe și tabele</b><br>
+  <a class="button" href="/recording.markers.edl">Marcaje Resolve</a>
+  <a class="button" href="/recording.markers.csv">Marcaje CSV</a>
   <a class="button" href="/recording.edl">EDL</a>
   <a class="button" href="/recording.csv">CSV tăieturi</a><br>
   <b>Montajul</b><br>
@@ -31,7 +32,7 @@
   <a class="button" href="/recording.vertical.mp4">Vertical 9:16</a>
   <a class="button" href="/recording.gif">GIF (primele 10 s)</a>
 </p>
-<p>În Premiere: dezarhivați, apoi File → Import → <code>timeline.xml</code>. Înregistrarea nu are sunet.</p>
+<p>În Premiere: dezarhivați, apoi File → Import → <code>final.xml</code>. Pistele, marcajele și pașii sunt explicați în <code>CITESTE.txt</code>. Înregistrarea nu are sunet.</p>
 <script>
 const $ = id => document.getElementById(id);
 

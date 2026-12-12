@@ -3,8 +3,8 @@
 Într-o înregistrare:
   cam1.mp4, cam2.mp4 ...  câte un fișier pe cameră, toate pornesc în același moment
   program.mp4             montajul regizorului (mereu camera live)
-  timeline.xml            aceleași tăieturi, ca secvență editabilă (Final Cut Pro XML)
-  timeline.edl, cuts.csv  tăieturile pentru DaVinci/Avid și ca tabel
+  timeline.xml, final.xml secvențe editabile pentru Premiere: piste multiple și marcaje (nle.py)
+  markers*.*, timeline.edl, cuts.csv   marcaje și tăieturi pentru Resolve/Avid și ca tabel
 La cerere, din program.mp4: mov, webm, gif și vertical 9:16.
 """
 import json
@@ -13,8 +13,8 @@ import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
-from xml.sax.saxutils import escape
 
+import nle
 from montage import refine
 
 FPS = 30
@@ -24,34 +24,16 @@ ROOT = Path(__file__).parent / "recordings"
 # format din adresă -> fișierul din folderul înregistrării
 FILES = {"mp4": "program.mp4", "mov": "program.mov", "webm": "program.webm", "gif": "program.gif",
          "vertical.mp4": "vertical.mp4", "edl": "timeline.edl", "csv": "cuts.csv",
-         "final.mp4": "final.mp4", "final.xml": "final.xml"}
-MADE_AT_STOP = ("mp4", "edl", "csv", "final.mp4", "final.xml")
+         "final.mp4": "final.mp4", "final.xml": "final.xml",
+         "markers.csv": "markers.csv", "markers.edl": "markers_resolve.edl"}
+MADE_AT_STOP = ("mp4", "edl", "csv", "final.mp4", "final.xml", "markers.csv", "markers.edl")
 VERTICAL = (720, 1280)  # TikTok / Reels
 GIF_SECONDS = 10
 
 
-def segments(cuts, total):
-    """[(start, end, camera)] în cadre."""
-    ends = [start for start, _ in cuts[1:]] + [total]
-    return [(start, end, cam) for (start, cam), end in zip(cuts, ends)]
-
-
-def edl(title, cuts, total):
-    """CMX3600 la 25 fps (DaVinci, Avid, Premiere). Sursa și montajul au același timecode."""
-    def tc(frame):
-        f = round(frame * 25 / FPS)
-        return f"{f // 90000:02}:{f // 1500 % 60:02}:{f // 25 % 60:02}:{f % 25:02}"
-
-    lines = [f"TITLE: {title}", "FCM: NON-DROP FRAME", ""]
-    for i, (start, end, cam) in enumerate(segments(cuts, total), 1):
-        lines.append(f"{i:03}  AX       V     C        {tc(start)} {tc(end)} {tc(start)} {tc(end)}")
-        lines.append(f"* FROM CLIP NAME: cam{cam}.mp4")
-    return "\n".join(lines) + "\n"
-
-
 def csv(cuts, total):
     rows = ["taietura,camera,start_s,end_s,durata_s"]
-    for i, (start, end, cam) in enumerate(segments(cuts, total), 1):
+    for i, (start, end, cam) in enumerate(nle.segments(cuts, total), 1):
         rows.append(f"{i},{cam},{start / FPS:.1f},{end / FPS:.1f},{(end - start) / FPS:.1f}")
     return "\n".join(rows) + "\n"
 
@@ -128,29 +110,6 @@ def convert(source, target, fmt):
             out.write(frame)
         out.release()
     partial.replace(target)
-
-
-def timeline_xml(folder, cuts, total):
-    """cuts = [(cadrul de început, camera)]; întoarce XML pe care Premiere îl importă."""
-    rate = f"<rate><timebase>{FPS}</timebase><ntsc>FALSE</ntsc></rate>"
-    clips, seen = [], set()
-    for i, (start, cam) in enumerate(cuts):
-        end = cuts[i + 1][0] if i + 1 < len(cuts) else total
-        name = f"cam{cam}.mp4"
-        if cam in seen:
-            source = f'<file id="file{cam}"/>'
-        else:
-            seen.add(cam)
-            url = escape((folder / name).resolve().as_uri())
-            source = (f'<file id="file{cam}"><name>{name}</name><pathurl>{url}</pathurl>{rate}'
-                      f'<duration>{total}</duration><media><video/></media></file>')
-        clips.append(f'<clipitem id="cut{i + 1}"><name>{name}</name><duration>{total}</duration>{rate}'
-                     f'<start>{start}</start><end>{end}</end><in>{start}</in><out>{end}</out>{source}</clipitem>')
-    return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
-            f'<sequence id="program"><name>{escape(folder.name)}</name><duration>{total}</duration>{rate}'
-            f'<media><video><format><samplecharacteristics><width>{SIZE[0]}</width><height>{SIZE[1]}</height>'
-            '</samplecharacteristics></format>'
-            f'<track>{"".join(clips)}</track></video></media></sequence></xmeml>\n')
 
 
 class Recorder:
@@ -259,17 +218,25 @@ class Recorder:
             for out in writers.values():
                 out.release()
 
-        (self.folder / "timeline.edl").write_text(edl(self.folder.name, cuts, self.frames), encoding="utf-8")
-        (self.folder / "cuts.csv").write_text(csv(cuts, self.frames), encoding="utf-8")
-        (self.folder / "timeline.xml").write_text(timeline_xml(self.folder, cuts, self.frames), encoding="utf-8")
-        try:  # rafinarea: aceleași reguli, dar cu tot filmul în față
-            final = refine(log, FPS)
-            render(self.folder, final, self.frames)
-            (self.folder / "final.xml").write_text(timeline_xml(self.folder, final, self.frames), encoding="utf-8")
-            (self.folder / "scores.json").write_text(json.dumps(log), encoding="utf-8")
+        def save(name, text):
+            (self.folder / name).write_text(text, encoding="utf-8")
+
+        try:
+            total, title = len(log), self.folder.name
+            save("scores.json", json.dumps(log))  # primul: rămâne chiar dacă restul eșuează
+            save("cuts.csv", csv(cuts, total))
+            save("timeline.edl", nle.edl(title, cuts, total, FPS))
+            save("timeline.xml", nle.premiere_xml(self.folder, title + " live", cuts, log, FPS, SIZE))
+            final = refine(log, FPS)  # rafinarea: aceleași reguli, dar cu tot filmul în față
+            marks = nle.markers(final, log, FPS)
+            save("final.xml", nle.premiere_xml(self.folder, title + " final", final, log, FPS, SIZE))
+            save("markers.csv", nle.markers_csv(marks, FPS))
+            save("markers_resolve.edl", nle.resolve_markers(title, marks, FPS))
+            save("CITESTE.txt", nle.GUIDE)
+            render(self.folder, final, total)
         except Exception as e:
             self.error = repr(e)
-            print("rafinare:", self.error)
+            print("export:", self.error)
         archive = self.folder.with_suffix(".zip")
         partial = self.folder.with_suffix(".part")
         with zipfile.ZipFile(partial, "w") as z:  # fără compresie: MP4 e deja comprimat
