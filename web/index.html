@@ -10,13 +10,13 @@
   #tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px; margin-top: 12px; }
   figure { margin: 0; border: 3px solid #333; border-radius: 8px; overflow: hidden; }
   figure.live { border-color: #e33; }
-  figure img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; }
+  figure canvas { display: block; width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; }
   figcaption { display: flex; justify-content: space-between; align-items: center; padding: 8px; }
 </style>
 </head>
 <body>
 <p id="status">Aștept camere…</p>
-<img id="live" alt="">
+<canvas id="live"></canvas>
 <div id="tiles"></div>
 <script>
 const tiles = new Map();
@@ -25,7 +25,7 @@ const $ = id => document.getElementById(id);
 function tile(id) {
   if (!tiles.has(id)) {
     const figure = document.createElement('figure');
-    figure.innerHTML = '<img alt=""><figcaption><span></span><button>Flip</button></figcaption>';
+    figure.innerHTML = '<canvas></canvas><figcaption><span></span><button>Flip</button></figcaption>';
     figure.querySelector('button').onclick = () => fetch(`/command?cam=${id}&action=flip`, { method: 'POST' });
     tiles.set(id, figure);
     $('tiles').append(figure);
@@ -33,12 +33,25 @@ function tile(id) {
   return tiles.get(id);
 }
 
-// încarcă următorul cadru doar după ce a sosit cel dinainte
-function load(img, id) {
-  if (img.dataset.busy) return;
-  img.dataset.busy = 1;
-  img.onload = img.onerror = () => delete img.dataset.busy;
-  img.src = `/frame/${id}.jpg?t=${Date.now()}`;
+// desenăm pe canvas doar cadre decodate complet, ca imaginea să nu clipească
+async function load(canvas, id) {
+  if (canvas.dataset.busy) return;
+  canvas.dataset.busy = 1;
+  try {
+    const res = await fetch(`/frame/${id}.jpg`, { signal: AbortSignal.timeout(3000) });
+    if (!res.ok) return;
+    const frame = await createImageBitmap(await res.blob());
+    if (canvas.width !== frame.width || canvas.height !== frame.height) {
+      canvas.width = frame.width;
+      canvas.height = frame.height;
+    }
+    canvas.getContext('2d').drawImage(frame, 0, 0);
+    frame.close();
+  } catch {
+    // păstrăm ultimul cadru bun
+  } finally {
+    delete canvas.dataset.busy;
+  }
 }
 
 async function refresh() {
@@ -47,13 +60,13 @@ async function refresh() {
     for (const c of cameras) {
       const figure = tile(c.id);
       figure.classList.toggle('live', c.id === live);
-      figure.querySelector('span').textContent = `Camera ${c.id} · scor ${c.score.toFixed(2)}`;
-      load(figure.querySelector('img'), c.id);
+      figure.querySelector('span').textContent = `Camera ${c.id} · voce ${Math.round(c.score * 100)}%`;
+      load(figure.querySelector('canvas'), c.id);
     }
     const ids = new Set(cameras.map(c => c.id));
     for (const [id, figure] of tiles) if (!ids.has(id)) { figure.remove(); tiles.delete(id); }
     if (live !== null) load($('live'), live);
-    else $('live').removeAttribute('src');
+    else $('live').width = $('live').width;  // șterge imaginea
     $('status').textContent = cameras.length ? `${cameras.length} camere · live: ${live}` : 'Aștept camere…';
   } catch {
     $('status').textContent = 'Serverul nu răspunde';

@@ -7,93 +7,87 @@ Telefoanele filmează, laptopul adună imaginile și comută singur pe camera ce
 ## Cum se leagă
 
 ```
-telefon 1 ─┐
-telefon 2 ─┼─ HTTPS (cadre JPEG) ──> Mac (server Python) ──> dashboard în browser
-telefon 3 ─┘ <── comenzi (ex. "flip") ──┘
+telefoane ── HTTPS: cadre JPEG + volum ──> Mac (server Python) ──> dashboard în browser
+          <── comenzi (ex. "flip") ──
 ```
 
-- Telefonul deschide o pagină web. Nu se instalează nimic.
-- Browserul dă acces la cameră doar pe **HTTPS**. Folosim un certificat generat local; pe telefon apare un avertisment pe care îl acceptați o dată.
-- Pe același hotspot nu e nevoie de tunel. Plan B dacă telefoanele nu văd laptopul: tunel `cloudflared` (trebuie instalat, folosește date mobile).
-- Trimitem cadre JPEG (640x360, ~8 pe secundă), nu WebRTC. E mai simplu și merge și prin tunel. Nu avem sunet în prima versiune.
-- Server în Python, pe Mac-ul principal. **Preprocesarea se face pe server**, în timp real; întâi mișcare, apoi fețe și reacții.
-- Pentru MediaPipe (reacții) probabil trebuie Python 3.12; pe Mac e acum doar 3.15.
+- Telefonul deschide o pagină web; nu se instalează nimic. Camera și microfonul cer **HTTPS**, deci certificat local (acceptat o dată).
+- Aceeași rețea pentru toate. Sunetul nu pleacă de pe telefon, doar volumul.
+- Preprocesarea se face pe server, în timp real.
 
-## Contractul (nu se schimbă fără să anunțați în `status/`)
+## Cine vorbește primește ecranul
 
-| Cerere | Ce face |
-|---|---|
-| `POST /frame?cam=1` (corp: JPEG) | telefonul trimite un cadru; răspuns: `{"command": null}` sau `{"command": "flip"}` |
-| `GET /cameras` | `{"live": 1, "cameras": [{"id": 1, "score": 0.42, "age": 120}]}` (`age` = ms de la ultimul cadru) |
-| `GET /frame/1.jpg` | ultimul cadru al camerei 1 |
-| `POST /command?cam=1&action=flip` | dashboardul cere o comandă |
-
-Funcțiile de AI (Python, apelate de server):
-
-```python
-# ai/score.py
-def score(cam: int, jpeg: bytes) -> float: ...   # între 0 și 1
-
-# ai/director.py
-def choose(scores: dict[int, float], current: int | None) -> int | None: ...   # camera de pus live
-```
+1. **Sunet** (gata): volumul fiecărui telefon peste zgomotul lui de fond.
+2. **FACS** (de făcut): mișcarea gurii din unitățile de acțiune AU25 (buze deschise) și AU26 (maxilar coborât), cu MediaPipe Face Landmarker. Contează mișcarea, nu doar gura deschisă.
+3. `score = voce * (0.3 + 0.7 * față)`. Camera se schimbă cel mult o dată la 1,5 s.
 
 ## Cine ce face
 
 Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 
-| Laptop | Branch | Fișiere | Primul rezultat |
+| Cine | Branch | Fișiere | Ce urmează |
 |---|---|---|---|
-| Main / server | `laptop/server` | `server.py`, `web/index.html`, `README.md` | server HTTPS + dashboard cu 3 imagini |
-| Camere | `laptop/camera` | `web/camera.html` | telefonul trimite cadre, face flip la comandă |
-| AI | `laptop/ai` | `ai/score.py`, `ai/director.py`, `requirements.txt` | scor din mișcare + alegerea camerei |
+| **Victor**: backend | `victor` | `server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
+| **Frantu**: interfață | `frantu` | `web/index.html`, `web/camera.html` | dashboard frumos, butoane Auto / manual |
+| **Claudiu**: AI | `claudiu` | `ai/`, `requirements.txt` | `ai/face.py` (FACS), reglat `ai/director.py` |
 
-Dacă sunteți doar 2, laptopul de server ia și camerele.
+## Contractul (nu se schimbă fără să anunțați în `status/`)
 
-## Etape până la 20:00
+| Cerere | Ce face |
+|---|---|
+| `POST /frame?cam=1&level=0.05` (corp: JPEG) | telefonul trimite un cadru și volumul (RMS); răspuns: `{"command": null}` sau `{"command": "flip"}` |
+| `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40}]}` |
+| `GET /frame/1.jpg` | ultimul cadru al camerei 1 |
+| `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
+| `POST /command?cam=1&action=flip` | camera față / spate |
+
+Pentru AI (Python, apelate de server):
+
+```python
+# ai/face.py  (Claudiu; serverul îl încarcă singur la repornire)
+def analyze(cam: int, jpeg: bytes) -> float: ...   # 0..1: cât de mult vorbește fața
+
+# ai/director.py
+def loudness(cam: int, level: float) -> float: ...
+def choose(scores: dict[int, float], current: int | None, now: float) -> int | None: ...
+```
+
+`analyze` rulează pe un fir separat, pe cel mai nou cadru: dacă e lentă, sare cadre, nu blochează video-ul.
+
+## Până la 20:00
 
 | Până la | Ce trebuie să meargă |
 |---|---|
-| 14:00 | un telefon apare pe dashboard |
-| 16:00 | 3 telefoane simultan, pe hotspot |
-| 18:00 | scor din mișcare și comutare automată |
+| 16:00 | 3 telefoane simultan, comutare pe voce |
+| 18:00 | FACS + interfața nouă |
 | 19:00 | totul pe `main`, test de la zero |
 | 20:00 | demo; după 19:00 doar reparații |
 
-După demo: reacții pe față (zâmbet, surpriză) cu MediaPipe, sunet, zoom, mai multe camere.
-
 ## Git: cum comunică laptopurile
 
-`main` = codul tuturor, mereu funcțional. Nimeni nu scrie direct în el; fiecare lucrează pe branchul lui.
+`main` = codul tuturor, mereu funcțional. Fiecare lucrează pe branchul cu numele lui.
 
-Prima dată, pe fiecare laptop (înlocuiți cu branchul vostru):
+Prima dată (Claudiu pune `claudiu` în loc de `frantu`):
 
 ```bash
 git clone https://github.com/clenci21/hackstage-hackathon.git
 cd hackstage-hackathon
-git switch -c laptop/camera
+git switch -c frantu
 ```
 
-Ciclul, la fiecare bucată care merge (cam la 30–45 de minute):
+La fiecare bucată care merge (cam la 30–45 de minute):
 
 ```bash
 git add -A && git commit -m "ce am făcut"
 git fetch origin && git merge origin/main     # iei ce au făcut ceilalți
 git push -u origin HEAD                       # salvezi branchul tău
 git switch main && git pull
-git merge --no-ff laptop/camera && git push   # pui munca ta în main
-git switch laptop/camera
+git merge --no-ff frantu && git push          # pui munca ta în main
+git switch frantu
 ```
 
 Toți trebuie să fie colaboratori pe repo (GitHub → Settings → Collaborators).
 
 ## Mesaje între laptopuri
 
-Fiecare are fișierul lui: `status/server.md`, `status/camera.md`, `status/ai.md`.
-Scrieți scurt: ce merge, la ce lucrați, ce vă trebuie de la ceilalți. Ajunge la ei prin `main`.
-
-## Riscuri de verificat devreme
-
-1. Telefoanele pe hotspot pot ajunge la laptop? Testați în prima oră.
-2. Safari pe iPhone acceptă certificatul și pornește camera? Testați în prima oră.
-3. Ecranul telefonului se stinge și oprește camera: opriți blocarea automată.
+`status/victor.md`, `status/frantu.md`, `status/claudiu.md`. Scrieți scurt: ce merge, la ce lucrați, ce vă trebuie de la ceilalți.

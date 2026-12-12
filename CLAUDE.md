@@ -2,8 +2,8 @@
 
 Planul și contractul dintre module sunt în `PLAN.md`.
 
-- Lucrează pe branchul laptopului (`laptop/server`, `laptop/camera`, `laptop/ai`), nu direct pe `main`.
-- Modifică doar fișierele branchului tău (tabelul din `PLAN.md`) și `status/<rolul-tău>.md`.
+- Lucrează pe branchul persoanei de la laptop (`victor`, `frantu`, `claudiu`), nu direct pe `main`. Dacă nu știi cine e, întreabă.
+- Modifică doar fișierele acelei persoane (tabelul din `PLAN.md`) și `status/<nume>.md`.
 - La început de sesiune: `git fetch`, `git merge origin/main`, citește `status/`.
 - Pune în `main` doar cod care pornește, după pașii din `PLAN.md`. Fără `push --force`.
 - Schimbările de contract se anunță în `status/`.
