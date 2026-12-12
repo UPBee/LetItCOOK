@@ -10,7 +10,7 @@ Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
    În alt terminal porniți aplicația cu `TURN_URLS='turn:IP_MAC:3478?transport=udp,turn:IP_MAC:3478?transport=tcp' TURN_USERNAME='regizor' TURN_PASSWORD='regizor-turn' .venv314/bin/python server.py`.
    Fără TURN: `.venv/bin/python server.py` (fără pachete, `python3 server.py` merge doar pe voce)
 3. Pe Mac: `https://localhost:8443/`
-4. Pe fiecare telefon: adresa „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”.
+4. Pe fiecare telefon: adresa WebRTC „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”. WebRTC este obligatoriu pentru sunet; JPEG se deschide doar cu `?jpeg=1` și este fallback fără pistă audio.
 
 Înregistrare și export pentru Premiere: `https://localhost:8443/export`. Dezarhivați, apoi în Premiere: File → Import → `timeline.xml`.
 

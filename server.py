@@ -303,7 +303,9 @@ class Handler(BaseHTTPRequestHandler):
             if "wide" in query:
                 wide = cam
                 scene.set_wide(wide)
-            page = "camera-rtc" if "rtc" in query else "camera"
+            # WebRTC este calea normală: numai ea transportă sunetul real.
+            # JPEG rămâne fallback explicit pentru telefoane/browser-e incompatibile.
+            page = "camera" if "jpeg" in query else "camera-rtc"
             self.send_response(302)
             self.send_header("Location", f"/{page}?cam={cam}")
             self.send_header("Content-Length", "0")
@@ -423,8 +425,8 @@ def main():
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()
     print(f"Dashboard:  https://localhost:{PORT}/")
-    print(f"Telefoane:  https://{ip}:{PORT}/join")
-    print(f"Cadru larg: https://{ip}:{PORT}/join?wide=1")
+    print(f"Telefoane:  https://{ip}:{PORT}/join?rtc=1")
+    print(f"Cadru larg: https://{ip}:{PORT}/join?wide=1&rtc=1")
     if rtc:
         print(f"WebRTC:     https://{ip}:{PORT}/camera-rtc?cam=1")
     try:
