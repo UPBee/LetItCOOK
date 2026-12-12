@@ -34,6 +34,8 @@ def command(cam: int, text: str) -> bool:      # trimite "flip" pe data channel;
 
 Semnalizare: `POST /offer?cam=1`, corp JSON `{"sdp": "...", "type": "offer"}`, răspuns la fel cu `answer`.
 Telefonul așteaptă terminarea ICE gathering înainte să trimită oferta. Pentru rețele în care UDP direct este blocat, serverul poate porni coturn și seta `TURN_URLS`, `TURN_USERNAME`, `TURN_PASSWORD`; pagina citește automat `/rtc-config`, iar aiortc folosește aceeași configurație.
+
+Captura cere `1920x1080 la 30 fps`; la `OverconstrainedError` sau lipsă de cameră compatibilă revine automat la `1280x720 la 30 fps`. Recorderul scrie masterul la `1920x1080/30 fps` și scalează cadrele HD fără să piardă sincronizarea.
 Data channel: îl creează telefonul, cu numele `control`.
 
 ## Cine ce face

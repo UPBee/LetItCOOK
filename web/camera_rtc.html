@@ -24,17 +24,37 @@
 const cam = Number(new URLSearchParams(location.search).get('cam')) || 1;
 const $ = id => document.getElementById(id);
 let facing = 'environment', stream, pc, retry, connectingSince = 0;
+let profileIndex = 0;
+const VIDEO_PROFILES = [
+  { label: 'FULL HD', width: 1920, height: 1080 },
+  { label: 'HD fallback', width: 1280, height: 720 },
+];
 
 $('title').textContent = 'Camera ' + cam + ' · WebRTC';
 $('fallback').href = '/camera?cam=' + cam;
 const say = text => { $('status').textContent = text; };
 
-async function openCamera() {
+async function openCamera(index = profileIndex) {
   stream?.getTracks().forEach(t => t.stop());
-  stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
-    audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
-  });
+  const wanted = VIDEO_PROFILES[index];
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: facing,
+        width: { min: wanted.width, ideal: wanted.width, max: wanted.width },
+        height: { min: wanted.height, ideal: wanted.height, max: wanted.height },
+        frameRate: { min: 30, ideal: 30, max: 30 },
+      },
+      audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+    });
+    profileIndex = index;
+  } catch (error) {
+    // Unele telefoane nu expun 1080p prin browser; cerem automat profilul HD.
+    if (index === 0 && (error.name === 'OverconstrainedError' || error.name === 'NotFoundError')) {
+      return openCamera(1);
+    }
+    throw error;
+  }
   $('video').srcObject = stream;
   await $('video').play();
 }
@@ -100,7 +120,7 @@ function later() {
 async function flip() {
   facing = facing === 'environment' ? 'user' : 'environment';
   try {
-    await openCamera();
+    await openCamera(profileIndex);
     // înlocuim pistele fără să refacem conexiunea
     for (const sender of pc.getSenders()) await sender.replaceTrack(stream.getTracks().find(t => t.kind === sender.track?.kind) || null);
   } catch (e) { say('Eroare cameră: ' + e.message); }

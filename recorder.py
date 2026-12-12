@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape
 from montage import refine
 
 FPS = 30
-SIZE = (1280, 720)
+SIZE = (1920, 1080)  # master Full HD; camerele care nu pot 1080p sunt scalate în acest canvas
 ROOT = Path(__file__).parent / "recordings"
 
 # format din adresă -> fișierul din folderul înregistrării

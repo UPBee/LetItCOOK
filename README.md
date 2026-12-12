@@ -14,5 +14,7 @@ Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
 
 Înregistrare și export pentru Premiere: `https://localhost:8443/export`. Dezarhivați, apoi în Premiere: File → Import → `timeline.xml`.
 
+WebRTC încearcă Full HD `1920×1080/30fps`; dacă telefonul nu oferă profilul, trece automat la `1280×720/30fps`. Masterul exportat este `1920×1080/30fps`.
+
 Dacă macOS întreabă dacă Python poate primi conexiuni, alegeți „Allow”.
 Oricine din aceeași rețea poate vedea camerele, deci folosiți hotspotul vostru.
