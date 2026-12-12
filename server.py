@@ -293,7 +293,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html",
-                 "/camera-rtc": "camera_rtc.html"}
+                 "/camera-rtc": "camera_rtc.html", "/pitch": "pitch.html"}
+        if path == "/patricut-logo.png":
+            return self.reply((ROOT / "web" / "assets" / "patricut-logo.png").read_bytes(), "image/png")
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/rtc-config":
