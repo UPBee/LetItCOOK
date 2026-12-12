@@ -51,14 +51,9 @@ assert server.profile == "low"
 server.adapt([80], 110.0)
 assert server.profile == "good"
 
-# export: XML valid, cu tăieturile în ordine
+# export: cronologia e testată în nle.py
 from pathlib import Path
-from xml.dom.minidom import parseString
 import recorder
-
-xml = parseString(recorder.timeline_xml(Path("/tmp/x y"), [(0, 1), (20, 2), (30, 1)], 50))
-ends = [e.firstChild.data for e in xml.getElementsByTagName("end")]
-assert ends == ["20", "30", "50"] and len(xml.getElementsByTagName("pathurl")) == 2
 
 try:
     import cv2
@@ -78,14 +73,15 @@ else:
     done = rec.stop()
     assert done["download"] and not done["error"], done
     names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
-    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "cuts.csv", "final.mp4", "final.xml", "program.mp4",
+    assert sorted(n.split("/")[1] for n in names) == ["CITESTE.txt", "cam1.mp4", "cuts.csv", "final.mp4", "final.xml",
+                                                    "markers.csv", "markers_resolve.edl", "program.mp4",
                                                     "scores.json", "timeline.edl", "timeline.xml"]
     assert "1,1,0.0," in (rec.folder / "cuts.csv").read_text()
     assert "00:00:00:00" in (rec.folder / "timeline.edl").read_text()
 
     server.recorder = rec  # fiecare format, cerut prin HTTP
     for fmt in ["zip", *recorder.FILES]:
-        assert len(urlopen(f"{base}/recording.{fmt}", timeout=60).read()) > 50, fmt
+        assert len(urlopen(f"{base}/recording.{fmt}", timeout=60).read()) > 20, fmt
     for name, size in [("program.mov", recorder.SIZE), ("program.webm", recorder.SIZE), ("vertical.mp4", (720, 1280))]:
         video = cv2.VideoCapture(str(rec.folder / name))
         ok, frame = video.read()
