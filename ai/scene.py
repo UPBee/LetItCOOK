@@ -1,12 +1,21 @@
-"""Interes vizual: fețe, reacții și când cadrul devine plictisitor. Rulează în procesul principal.
+"""Cine vorbește, cine reacționează și când e plictisitor. Rulează în procesul principal. Doar imagine.
 
-Leagă în timp doar trăsăturile fețelor (ai/face.py): ritmul gurii, reacțiile și orientarea feței.
-Audio-ul este separat și merge numai către monitorizare, pistele de fundal și export.
+Leagă în timp trăsăturile fețelor (ai/face.py, din procesele de analiză):
+  vorbește = ritmul gurii în banda silabelor (2-7 Hz) + articulația; căscatul și mestecatul nu contează;
+  contează doar fețele întoarse spre cameră.
+Leagă între camere același om (gura lui se mișcă la fel în prim-plan și în cadrul larg): fața din fundal
+a unui prim-plan care e filmată mai de aproape de altă cameră contează acolo, nu aici; un prim-plan care
+își pierde fața ia scorul omului din cadrul larg.
+Sunetul nu intră în alegerea camerei (decizia echipei); merge doar la monitorizare și export.
+Pragurile se pot regla din mers și reda offline (ai/calibrare/), fără să schimbe măsurătorile brute.
+Surse: Chandrasekaran 2009 (2-7 Hz), Tao 2015 (VAD vizual), Stivers 2009 (pauze ~200 ms).
 Test: python3 -m ai.scene
 """
+import json
 import math
 import threading
 from collections import deque
+from pathlib import Path
 
 import numpy as np
 
@@ -19,7 +28,7 @@ RHYTHM_FULL = 0.03    # amplitudinea (RMS) gurii în banda silabelor care dă ri
 ARTIC_NOISE, ARTIC_FULL = 0.03, 0.2  # RMS-ul formelor gurii în banda silabelor: tremurul modelului / vorbire clară
 YAWN_OPEN, YAWN_TIME = 0.35, 0.8  # gură deschisă peste repaus atât de mult, atât de lung = căscat
 FRONT_OK, FRONT_ZERO = 30, 60     # grade: până la 30 contează tot, de la 60 deloc
-ON, OFF = 0.45, 0.28  # praguri vizuale; audio nu participă la starea "vorbește"
+ON, OFF = 0.45, 0.28  # pragurile stării "vorbește" (doar imagine)
 ON_TIME, OFF_TIME = 0.3, 0.7      # pauzele dintre cuvinte (sub 0,7 s) nu opresc vorbirea
 DETECT_LAG = ON_TIME + 0.8        # vorbirea începe cu atât înainte s-o confirmăm (fereastra se umple)
 HOLD_SCORE = 0.6      # cât rămâne scorul celui care vorbește, în pauzele dintre cuvinte
@@ -27,22 +36,43 @@ WIDE_SIZE = 0.3       # fețe mai mici de atât (fracție din cadru), cel puțin
 BORING, MARGIN = 5.0, 0.5         # plictisitor: atâtea secunde fără nimic; păstrăm atât la capete
 REACTION_ON = 0.4     # reacție peste atât = se întâmplă ceva
 LOST = 2.0            # o față nevăzută atâta timp e uitată
+W_RHYTHM = 0.6        # în V: ritmul gurii față de articulație
+CHEW_RATIO = 1.5      # mestecat: banda lentă mai puternică de atâtea ori decât banda silabelor
+LINK_EVERY, LINK_WINDOW = 0.5, 3.0  # secunde: cât de des legăm fețele între camere / câtă gură comparăm
+LINK_SHIFT = 0.3      # telefoanele pot fi decalate între ele cu atât
+LINK_ON, LINK_OFF = 0.6, 0.3        # corelația gurilor (netezită) peste care legăm / sub care dezlegăm
+LINK_MOVE = 0.01      # gura trebuie să se miște (abatere standard) ca să le comparăm
+FALLBACK, KEEP_PERSON = 0.8, 10.0   # prim-planul fără față ia 0.8 din scorul omului lui din cadrul larg, 10 s
+
+# ce se poate regla din calibrare (ai/calibrare/), fără să schimbe măsurătorile brute
+TUNABLE = ("RHYTHM_FULL", "ARTIC_NOISE", "ARTIC_FULL", "YAWN_OPEN", "FRONT_OK", "FRONT_ZERO", "ON", "OFF",
+           "ON_TIME", "OFF_TIME", "HOLD_SCORE", "W_RHYTHM", "CHEW_RATIO")
+CALIBRATION = Path(__file__).with_name("calibrare.json")
+
+
+def params():
+    return {name: globals()[name] for name in TUNABLE}
+
+
+def set_params(values):
+    """Schimbă pragurile din mers (calibrare). Doar numele din TUNABLE, doar numere."""
+    for name, value in values.items():
+        if name in TUNABLE and isinstance(value, (int, float)) and not isinstance(value, bool):
+            globals()[name] = float(value)
+
+
+if CALIBRATION.exists():
+    set_params(json.loads(CALIBRATION.read_text()))
 
 _lock = threading.Lock()
 _faces = {}     # (cam, id) -> {"hist": deque[(t, trăsături)], "state": bool, "since": t, ...}
-_audio = {}     # cam -> deque[(t, nivel RMS, voce 0..1)]
 _cams = {}      # cam -> {"t", "faces": [id], "scene", "score", "wide_guess"}
 _wide = None    # camera marcată manual ca largă
-_offsets = {}   # cam -> secunde de întârziere a microfonului față de referință
 _quiet_since = None
 _boring = []    # [(început, sfârșit)] momente plictisitoare, în timpul serverului (monotonic)
-_offsets_at = 0.0
-
-
-def add_audio(cam, t, level, voice):
-    """Un nivel nou de la microfonul camerei (apelat din director.loudness)."""
-    with _lock:
-        _audio.setdefault(cam, deque(maxlen=RATE * 30)).append((t, level, voice))
+_pairs = {}     # ((cam, id), (cam, id)) -> corelația netezită a gurilor
+_linked = set() # perechile legate acum (același om)
+_link_t = -math.inf
 
 
 def set_wide(cam):
@@ -81,87 +111,105 @@ def band_rms(x, low, high):
     return float(np.sqrt(np.mean(np.fft.irfft(spectrum, len(x)) ** 2)))
 
 
-def sync(mouth, sound):
-    """Corelația maximă gură-sunet, cu sunetul întârziat 0..LEAD s față de gură. 0..1."""
-    best = 0.0
-    for lag in range(int(LEAD * RATE) + 1):
-        a, b = mouth[:len(mouth) - lag], sound[lag:]
-        if a.std() > 1e-6 and b.std() > 1e-6:
-            best = max(best, float(np.corrcoef(a, b)[0, 1]))
-    return best
-
-
-def align(now):
-    """Întârzierea fiecărui microfon față de cel cu cele mai multe date (același sunet, momente diferite)."""
-    times = np.arange(now - 10, now - LEAD, 1 / RATE)
-    envelopes = {}
-    for cam, points in _audio.items():
-        if len(points) > RATE * 5 and points[0][0] < times[0]:
-            t = np.fromiter((p[0] for p in points), float)
-            envelopes[cam] = np.interp(times, t, np.log10(np.maximum(1e-4, [p[1] for p in points])))
-    if len(envelopes) < 2:
-        return
-    ref = max(envelopes, key=lambda c: len(_audio[c]))
-    for cam, env in envelopes.items():
-        if cam == ref or env.std() < 0.05:
-            continue
-        lags = range(-RATE // 2, RATE // 2 + 1)  # ±0,5 s
-        corr = [np.corrcoef(envelopes[ref][max(0, -k):len(env) - max(0, k)], env[max(0, k):len(env) - max(0, -k)])[0, 1]
-                for k in lags]
-        if max(corr) > 0.5:
-            _offsets[cam] = lags[int(np.argmax(corr))] / RATE
-
-
-def voice_at(cam, t):
-    """Vocea microfonului la momentul t, corectată cu întârzierea lui."""
-    points = _audio.get(cam)
-    if not points:
-        return 0.0
-    t += _offsets.get(cam, 0.0)
-    return float(np.interp(t, [p[0] for p in points], [p[2] for p in points]))
-
-
-def source(cam, now):
-    """Microfonul cu care comparăm gura: al camerei, altfel al cadrului larg, altfel cel mai tare."""
-    alive = {c: pts for c, pts in _audio.items() if pts and now - pts[-1][0] < 5 and any(l > 0 for _, l, _ in list(pts)[-RATE:])}
-    if cam in alive:
-        return cam
-    for c in wide_cams():
-        if c in alive:
-            return c
-    return max(alive, key=lambda c: alive[c][-1][2], default=None)
-
-
-def speaking(cam, entry, now, times, close_mics):
-    """Probabilitatea că fața vorbește acum, 0..1, plus detaliile (pentru depanare și calibrare)."""
+def measure(entry, now, times):
+    """Măsurătorile brute ale feței, care nu depind de praguri (se pot reda offline la calibrare)."""
     hist = entry["hist"]
-    f = hist[-1][1]
     mouth = series([(t, x["open"]) for t, x in hist], times)
     if mouth is None:
-        return 0.0, {}
-    rest = entry["rest"]
-    # căscat: gura mult peste repaus, fără pauză, mai mult de YAWN_TIME
-    recent = [x["open"] - rest for t, x in hist if now - t <= YAWN_TIME]
-    yawn = len(recent) >= 3 and min(recent) > YAWN_OPEN
-    rhythm = min(1.0, band_rms(mouth, *BAND) / RHYTHM_FULL)
-    # articulația: formele gurii se schimbă în ritmul silabelor (zgomotul modelului e scăzut)
+        return None
+    recent = [x["open"] - entry["rest"] for t, x in hist if now - t <= YAWN_TIME]
+    # articulația: formele gurii se schimbă în ritmul silabelor
     t_hist = np.fromiter((t for t, _ in hist), float)
     shapes = np.array([x["mouth"] for _, x in hist])
     energy = math.sqrt(sum(band_rms(np.interp(times, t_hist, shapes[:, k]), *BAND) ** 2 for k in range(shapes.shape[1])))
-    artic = min(1.0, max(0.0, (energy - ARTIC_NOISE) / (ARTIC_FULL - ARTIC_NOISE)))
-    visual = 0.6 * rhythm + 0.4 * artic
-    slow = band_rms(mouth, *CHEW)
-    chew = slow > 0.3 * RHYTHM_FULL and slow > 1.5 * band_rms(mouth, *BAND) and artic < 0.3
+    return {"rhythm_rms": band_rms(mouth, *BAND), "chew_rms": band_rms(mouth, *CHEW), "energy": energy,
+            "yawn_margin": min(recent) if len(recent) >= 3 else None, "yaw": hist[-1][1]["yaw"]}
+
+
+def probability(raw):
+    """Probabilitatea că fața vorbește, 0..1, din măsurătorile brute și pragurile curente."""
+    if raw is None:
+        return 0.0, {}
+    rhythm = min(1.0, raw["rhythm_rms"] / RHYTHM_FULL)
+    artic = min(1.0, max(0.0, (raw["energy"] - ARTIC_NOISE) / max(1e-6, ARTIC_FULL - ARTIC_NOISE)))
+    visual = W_RHYTHM * rhythm + (1 - W_RHYTHM) * artic
+    yawn = raw["yawn_margin"] is not None and raw["yawn_margin"] > YAWN_OPEN
+    chew = raw["chew_rms"] > 0.3 * RHYTHM_FULL and raw["chew_rms"] > CHEW_RATIO * raw["rhythm_rms"] and artic < 0.3
     if yawn:
         visual = 0.0
     elif chew:
         visual *= 0.3
+    front = min(1.0, max(0.0, (FRONT_ZERO - abs(raw["yaw"])) / max(1e-6, FRONT_ZERO - FRONT_OK)))
+    return visual * front, {"V": visual, "rhythm": rhythm, "artic": artic, "yawn": yawn, "chew": chew, "front": front}
 
-    # Alegerea camerei este strict vizuală. Nu citim microfonul aici.
-    p = visual
-    front = min(1.0, max(0.0, (FRONT_ZERO - abs(f["yaw"])) / (FRONT_ZERO - FRONT_OK)))
-    return p * front, {"L": 0.0, "S": 0.0, "V": visual, "rhythm": rhythm, "artic": artic,
-                       "yawn": yawn, "chew": chew, "front": front}
+
+def _mouth(entry, times):
+    """Deschiderea gurii pe grilă, fără trend; None dacă nu acoperă fereastra sau gura stă."""
+    t = np.fromiter((p[0] for p in entry["hist"]), float)
+    if len(t) < 10 or t[0] > times[0] + 0.5 or t[-1] < times[-1] - 0.3:
+        return None
+    x = np.interp(times, t, np.fromiter((p[1]["open"] for p in entry["hist"]), float))
+    x = x - np.polyval(np.polyfit(np.arange(len(x)), x, 1), np.arange(len(x)))
+    return x if x.std() > LINK_MOVE else None
+
+
+def similarity(a, b):
+    """Corelația cea mai mare a două guri, cu decalaj de până la LINK_SHIFT."""
+    k = int(LINK_SHIFT * RATE)
+    return max(float(np.corrcoef(a[k + s:len(a) - k + s], b[k:len(b) - k])[0, 1]) for s in range(-k, k + 1))
+
+
+def _link(now):
+    """Leagă fețele din camere diferite care sunt același om; pune pe fiecare "person" și "owner"."""
+    global _linked
+    times = np.arange(now - LINK_WINDOW, now, 1 / RATE)
+    mouths = {}
+    for k, e in _faces.items():
+        if now - e["hist"][-1][0] < 0.5 and (m := _mouth(e, times)) is not None:
+            mouths[k] = m
+    keys = sorted(mouths)
+    for i, a in enumerate(keys):
+        for b in keys[i + 1:]:
+            if a[0] != b[0]:
+                old = _pairs.get((a, b), 0.0)
+                _pairs[(a, b)] = old + (similarity(mouths[a], mouths[b]) - old) * 0.3
+    for pair in [p for p in _pairs if p[0] not in _faces or p[1] not in _faces]:
+        del _pairs[pair]
+    # cel mult o legătură pe față spre fiecare altă cameră, cele mai sigure întâi
+    linked, used = set(), set()
+    for (a, b), v in sorted(_pairs.items(), key=lambda kv: -kv[1]):
+        if v >= (LINK_OFF if (a, b) in _linked else LINK_ON) and (a, b[0]) not in used and (b, a[0]) not in used:
+            linked.add((a, b))
+            used |= {(a, b[0]), (b, a[0])}
+    _linked = linked
+    parent = {k: k for k in _faces}
+
+    def root(k):
+        while parent[k] != k:
+            k = parent[k]
+        return k
+    for a, b in _linked:
+        parent[root(a)] = root(b)
+    groups = {}
+    for k in _faces:
+        groups.setdefault(root(k), []).append(k)
+    wides = wide_cams()
+    for members in groups.values():
+        close = [k for k in members if k[0] not in wides and now - _faces[k]["hist"][-1][0] < 0.5]
+        owner = max(close, key=lambda k: _faces[k]["hist"][-1][1]["size"])[0] if close else None
+        person = "%d:%d" % min(members)
+        for k in members:
+            _faces[k]["person"], _faces[k]["owner"] = person, owner
+
+
+def hysteresis(state, since, p, now):
+    """Starea "vorbește" cu prag de intrare și de ieșire: (stare, de când e candidat/stabil, s-a schimbat?)."""
+    want = p >= ON if not state else p >= OFF
+    if want == state:
+        return state, now, False
+    if now - since >= (ON_TIME if want else OFF_TIME):
+        return want, now, True
+    return state, since, False
 
 
 def reaction(hist, now):
@@ -176,12 +224,9 @@ def reaction(hist, now):
 
 def add(cam, stamp, data):
     """Trăsăturile unui cadru (ai/face.features) filmat la `stamp`. Întoarce interesul camerei, 0..1."""
-    global _quiet_since, _offsets_at
+    global _quiet_since, _link_t
     with _lock:
         now = stamp
-        if now - _offsets_at > 2.0:
-            _offsets_at = now
-            align(now)
         seen = []
         for f in data["faces"]:
             key = (cam, f["id"])
@@ -198,31 +243,41 @@ def add(cam, stamp, data):
         cam_state.update(t=now, faces=seen, scene=data["scene"],
                          wide_guess=sum(cam_state["wide_votes"]) > len(cam_state["wide_votes"]) / 2)
 
+        if now - _link_t >= LINK_EVERY:
+            _link(now)
+            _link_t = now
         wides = wide_cams()
-        close_mics = {c for c, pts in _audio.items() if c not in wides and pts and now - pts[-1][0] < 5
-                      and any(lvl > 0 for _, lvl, _ in list(pts)[-RATE:])}
         times = grid(now)
-        best_p, best_reaction = 0.0, 0.0
+        best_p, best_reaction, mine = 0.0, 0.0, []
         for fid in seen:
             entry = _faces[(cam, fid)]
             # gura în repaus a fiecărui om: coboară imediat, urcă foarte încet (un căscat nu o mută)
             mouth = entry["hist"][-1][1]["open"]
             entry["rest"] = min(mouth, entry.get("rest", mouth) + (mouth - entry.get("rest", mouth)) * 0.002)
-            p, detail = speaking(cam, entry, now, times, close_mics)
-            # starea "vorbește", cu prag de intrare și de ieșire
-            want = p >= ON if not entry["state"] else p >= OFF
-            if want == entry["state"]:
-                entry["since"] = now
-            elif now - entry["since"] >= (ON_TIME if want else OFF_TIME):
-                entry["state"], entry["since"] = want, now
-                if want:
-                    entry["onset"] = now - DETECT_LAG  # când a început probabil să vorbească (pentru tăietură)
-            entry["p"], entry["detail"] = p, detail
+            raw = measure(entry, now, times)
+            p, detail = probability(raw)
+            entry["state"], entry["since"], changed = hysteresis(entry["state"], entry["since"], p, now)
+            if changed and entry["state"]:
+                entry["onset"] = now - DETECT_LAG  # când a început probabil să vorbească (pentru tăietură)
+            entry["p"], entry["detail"], entry["raw"] = p, detail, raw
             react, laugh = reaction(entry["hist"], now)
             entry["reaction"] += (react - entry["reaction"]) * 0.3
             entry["laugh"] = laugh
+            # omul din fundal, filmat mai de aproape de alt prim-plan, contează acolo
+            if cam not in wides and entry.get("owner", cam) not in (None, cam):
+                continue
+            mine.append(entry)
             best_p = max(best_p, max(p, HOLD_SCORE) if entry["state"] else p)
             best_reaction = max(best_reaction, entry["reaction"])
+        if cam not in wides:
+            if mine:  # ținem minte omul acestui prim-plan, așa cum apare în cadrul larg
+                person = max(mine, key=lambda e: e["hist"][-1][1]["size"]).get("person")
+                twin = next((k for k, e in _faces.items() if k[0] in wides and person and e.get("person") == person), None)
+                if twin:
+                    cam_state["twin"] = (twin, now)
+            elif "twin" in cam_state and now - cam_state["twin"][1] < KEEP_PERSON and cam_state["twin"][0] in _faces:
+                e = _faces[cam_state["twin"][0]]
+                best_p = FALLBACK * (max(e["p"], HOLD_SCORE) if e["state"] else e["p"])
         # interesul camerei: cine vorbește înainte de toate; reacția singură nu bate un vorbitor
         cam_state["score"] = max(best_p, 0.45 * best_reaction)
 
@@ -257,20 +312,28 @@ def boring(now=None):
 
 
 def snapshot():
-    """Starea pentru depanare și calibrare: fiecare față cu p, L, S, V, reacție."""
+    """Starea pentru depanare și calibrare: fiecare față cu p, starea, L, S, V, reacție și măsurătorile brute."""
+    r = lambda v: round(v, 3) if isinstance(v, float) else v
     with _lock:
-        return {f"{cam}:{fid}": {"p": round(e["p"], 2), "speaking": e["state"], "reaction": round(e["reaction"], 2),
-                                **{k: (round(v, 2) if isinstance(v, float) else v) for k, v in e.get("detail", {}).items()}}
-                for (cam, fid), e in _faces.items()}
+        out = {}
+        for (cam, fid), e in _faces.items():
+            f = e["hist"][-1][1]
+            out[f"{cam}:{fid}"] = {"cam": cam, "id": fid, "size": r(f["size"]), "x": r(f["x"]), "p": r(e["p"]),
+                                   "speaking": e["state"], "reaction": r(e["reaction"]), "laugh": r(e.get("laugh", 0.0)),
+                                   "blink": r(f["blink"]), "yaw": r(f["yaw"]),
+                                   "person": e.get("person"), "owner": e.get("owner"),
+                                   **{k: r(v) for k, v in e.get("detail", {}).items()},
+                                   "raw": {k: r(v) for k, v in (e.get("raw") or {}).items()}}
+        return out
 
 
 def reset():
-    global _wide, _quiet_since, _offsets_at
+    global _wide, _quiet_since, _linked, _link_t
     with _lock:
-        for d in (_faces, _audio, _cams, _offsets):
+        for d in (_faces, _cams, _pairs):
             d.clear()
         _boring.clear()
-        _wide, _quiet_since, _offsets_at = None, None, 0.0
+        _wide, _quiet_since, _linked, _link_t = None, None, set(), -math.inf
 
 
 if __name__ == "__main__":
@@ -284,21 +347,17 @@ if __name__ == "__main__":
     def talk(t, hz=4.5):
         return 0.15 + 0.12 * max(0.0, math.sin(2 * math.pi * hz * t)) + 0.01 * rng.standard_normal()
 
-    def run(seconds, frame, audio, fps=25, start=0.0):
+    def run(seconds, frame, fps=25, start=0.0):
         for i in range(int(seconds * fps)):
             t = start + i / fps
-            for cam, (level, voice) in audio(t).items():
-                add_audio(cam, t, level, voice)
             for cam, faces in frame(t).items():
                 add(cam, t, {"faces": faces, "scene": 0.0})
         return start + seconds
 
-    # 1) un singur microfon (cam 4, larg): vorbește omul din cam 1, cel din cam 2 tace
+    # 1) vorbește omul din cam 1 (gura în ritmul silabelor), cel din cam 2 tace
     reset()
     set_wide(4)
-    envelope = lambda t: 0.02 + 0.2 * max(0.0, math.sin(2 * math.pi * 4.5 * (t - 0.15)))  # vocea, după gură
-    run(4, lambda t: {1: [face(1, talk(t))], 2: [face(2, 0.12 + 0.005 * rng.standard_normal())]},
-        lambda t: {4: (envelope(t), 0.8)})
+    run(4, lambda t: {1: [face(1, talk(t), shapes=[talk(t)] * 13)], 2: [face(2, 0.12 + 0.005 * rng.standard_normal())]})
     s = snapshot()
     assert s["1:1"]["speaking"] and not s["2:2"]["speaking"], s
     assert s["1:1"]["V"] > s["2:2"]["V"] and score(1) > score(2) + 0.3, s
@@ -307,33 +366,52 @@ if __name__ == "__main__":
     reset()
     yawn = lambda t: 0.1 + 0.6 * min(1.0, t / 0.4) if t < 3 else 0.1
     chew = lambda t: 0.15 + 0.1 * math.sin(2 * math.pi * 1.5 * t)
-    run(3, lambda t: {1: [face(1, yawn(t))], 2: [face(2, chew(t), shapes=[0.1] * 13)]}, lambda t: {})
+    run(3, lambda t: {1: [face(1, yawn(t))], 2: [face(2, chew(t), shapes=[0.1] * 13)]})
     s = snapshot()
     assert not s["1:1"]["speaking"] and s["1:1"]["yawn"], s
     assert not s["2:2"]["speaking"] and s["2:2"]["p"] < ON, s
 
     # 3) fără sunet, doar imaginea: vorbirea tot se vede; cu capul întors 70° nu mai contează
     reset()
-    run(3, lambda t: {1: [face(1, talk(t), shapes=[talk(t)] * 13)], 2: [face(2, talk(t), yaw=70)]}, lambda t: {})
+    run(3, lambda t: {1: [face(1, talk(t), shapes=[talk(t)] * 13)], 2: [face(2, talk(t), yaw=70)]})
     s = snapshot()
     assert s["1:1"]["speaking"] and not s["2:2"]["speaking"], s
 
-    # 4) audio-ul nu schimbă alegerea: scorul rămâne vizual chiar dacă nivelele diferă
-    reset()
-    set_wide(4)
-    run(4, lambda t: {1: [face(1, talk(t))], 2: [face(2, talk(t + 0.37, hz=2.7))]},
-        lambda t: {1: (envelope(t), 0.9), 2: (envelope(t) / 4, 0.4)})
-    s = snapshot()
-    assert s["1:1"]["L"] == 0.0 and s["2:2"]["L"] == 0.0, s
-
     # 5) cadrul larg ghicit: 3 fețe mici; plictisitor după 5 s de nimic, cu 0,5 s păstrate la capete
     reset()
-    end = run(1, lambda t: {3: [face(i, 0.1, x=i / 4, size=0.15) for i in (1, 2, 3)]}, lambda t: {})
+    end = run(1, lambda t: {3: [face(i, 0.1, x=i / 4, size=0.15) for i in (1, 2, 3)]})
     assert wide_cams() == {3}
-    end = run(7, lambda t: {3: [face(i, 0.1, x=i / 4, size=0.15) for i in (1, 2, 3)]}, lambda t: {}, start=end)
+    end = run(7, lambda t: {3: [face(i, 0.1, x=i / 4, size=0.15) for i in (1, 2, 3)]}, start=end)
     end = run(3, lambda t: {3: [face(1, talk(t), x=0.25, size=0.15, shapes=[talk(t)] * 13),
-                                face(2, 0.1, x=0.5, size=0.15), face(3, 0.1, x=0.75, size=0.15)]},
-              lambda t: {}, start=end)
+                                face(2, 0.1, x=0.5, size=0.15), face(3, 0.1, x=0.75, size=0.15)]}, start=end)
     (b0, b1), = boring()
     assert b0 < 1.0 and 6.5 < b1 < 8.5, boring()
+
+    # 6) legarea: A în cam 1 și mic în cadrul larg (cam 4), B în cam 2 și mic în cam 4; fețele mici au mai mult zgomot
+    #    (open e raportat la față, deci aceeași amplitudine).
+    #    A apare și în fundalul cam 2. Vorbesc pe rând, apoi deodată: nu se amestecă.
+    reset()
+    set_wide(4)
+    noise = lambda: 0.008 * rng.standard_normal()
+    quiet = lambda: 0.12 + 0.004 * rng.standard_normal()
+
+    def studio(a, b, cam1=True):
+        ma, mb = a, b
+        shots = {2: [face(2, mb + noise(), size=0.5), face(3, ma + noise(), x=0.8, size=0.12)],
+                 4: [face(1, ma + 2 * noise(), x=0.3, size=0.15), face(2, mb + 2 * noise(), x=0.7, size=0.15)]}
+        shots[1] = [face(1, ma + noise(), size=0.5)] if cam1 else []  # cam 1 trimite cadre, dar fără față
+        return shots
+    end = run(4, lambda t: studio(talk(t - 0.1, 4.5), quiet()))
+    s = snapshot()
+    assert s["1:1"]["person"] == s["4:1"]["person"] == s["2:3"]["person"], s
+    assert s["2:2"]["person"] != s["1:1"]["person"], s
+    assert score(1) > 0.5 and score(2) < 0.3, (score(1), score(2))  # A din fundalul cam 2 nu contează acolo
+    end = run(4, lambda t: studio(quiet(), talk(t, 3.3)), start=end)
+    end = run(4, lambda t: studio(talk(t, 4.5), talk(t + 0.37, 3.7)), start=end)
+    s = snapshot()
+    assert s["2:2"]["person"] == s["4:2"]["person"] != s["1:1"]["person"] == s["4:1"]["person"], s
+    assert score(1) > 0.5 and score(2) > 0.5, (score(1), score(2))
+    # 7) cam 1 pierde fața, A vorbește în continuare în cadrul larg: cam 1 ia scorul lui
+    end = run(3, lambda t: studio(talk(t, 4.5), quiet(), cam1=False), start=end)
+    assert score(1) > 0.4, score(1)
     print("ok")
