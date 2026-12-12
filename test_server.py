@@ -72,13 +72,14 @@ else:
 
     jpeg = cv2.imencode(".jpg", np.full((640, 360, 3), 200, np.uint8))[1].tobytes()  # verticală
     recorder.ROOT = Path(tempfile.mkdtemp())
-    rec = recorder.Recorder(lambda: (1, {1: jpeg}))
+    rec = recorder.Recorder(lambda: (1, {1: jpeg}, ({1: 0.9}, {1: None}, None)))
     rec.start()
     time.sleep(1.2)
     done = rec.stop()
     assert done["download"] and not done["error"], done
     names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
-    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "cuts.csv", "program.mp4", "timeline.edl", "timeline.xml"]
+    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "cuts.csv", "final.mp4", "final.xml", "program.mp4",
+                                                    "scores.json", "timeline.edl", "timeline.xml"]
     assert "1,1,0.0," in (rec.folder / "cuts.csv").read_text()
     assert "00:00:00:00" in (rec.folder / "timeline.edl").read_text()
 
@@ -120,6 +121,38 @@ server.ingest(8, b"opt", 0.02, 0)
 assert urlopen(base + "/frame/8.jpg", timeout=5).read() == b"opt"
 post("/command?cam=8&action=flip")
 assert FakeRtc.sent == [(8, "flip")] and 8 not in server.commands
+
+# oricâte camere: /join dă numere libere, unul după altul
+import http.client
+
+# înregistrare cu sursa reală din server, nu cu una inventată
+if "cv2" in globals():
+    server.ingest(1, jpeg, 0.02, 0)
+    cameras()
+    real = recorder.Recorder(server.record_sources)
+    real.start()
+    time.sleep(0.6)
+    done = real.stop()
+    assert done["download"] and not done["error"], done
+    assert (real.folder / "final.mp4").stat().st_size > 500
+
+server.cameras.clear()
+server.reserved.clear()
+
+
+def joined(path="/join"):
+    c = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)
+    c.request("GET", path)
+    return c.getresponse().getheader("Location")
+
+
+assert [joined() for _ in range(6)] == [f"/camera?cam={n}" for n in range(1, 7)]
+assert joined("/join?wide=1&rtc=1") == "/camera-rtc?cam=7" and server.wide == 7
+for n in range(1, 13):
+    post(f"/frame?cam={n}&level=0.01", b"x")
+assert len(cameras()["cameras"]) == 12 and server.snapshot["profile"] == "low"
+post("/wide?cam=0")
+assert server.wide is None
 
 httpd.shutdown()
 print("ok")

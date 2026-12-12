@@ -28,6 +28,11 @@ telefoane ── HTTPS: cadre JPEG + volum ──> Mac (server Python) ──> d
 - O cameră cu peste 1,2 s întârziere e `weak`: nu mai e aleasă automat și nu le trage în jos pe celelalte.
 - `/cameras` are în plus `delay_ms`, `profile`, iar fiecare cameră `rtt`, `weak` și `mic` (false = nu vine sunet; atunci contează doar fața).
 
+## Montaj (`montage.py`)
+
+- Live: cine vorbește primește ecranul; cu cameră largă, trece pe ea la liniște, când vorbesc doi deodată și ca respirație după 12 s.
+- La oprirea înregistrării, aceleași reguli se aplică din nou pe tot filmul (netezire în ambele direcții, fără cadre sub 2 s) → `final.mp4`, `final.xml`.
+
 ## Cine ce face
 
 Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
@@ -48,7 +53,9 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 | `GET /live.jpg` | cadrul camerei live (pentru proiector) |
 | `POST /record?action=start` / `stop` | pornește / oprește înregistrarea (fără sunet) |
 | `GET /record` | `{"recording": false, "seconds": 12.3, "download": "/recording.zip", "error": null}` |
-| `GET /recording.<format>` | `zip`, `mp4`, `mov`, `webm`, `gif`, `vertical.mp4`, `edl`, `csv` |
+| `GET /join` (`?wide=1`, `?rtc=1`) | dă telefonului primul număr liber; un link pentru oricâte camere |
+| `POST /wide?cam=4` | camera cu cadrul larg (`0` = niciuna) |
+| `GET /recording.<format>` | `final.mp4`, `final.xml` (rafinate), `zip`, `mp4`, `mov`, `webm`, `gif`, `vertical.mp4`, `edl`, `csv` |
 | `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
 | `POST /command?cam=1&action=flip` | camera față / spate |
 

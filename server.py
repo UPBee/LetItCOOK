@@ -13,11 +13,13 @@ import sys
 import threading
 import time
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from ai import director
+from montage import Editor
 from recorder import FILES, Recorder
 
 try:
@@ -32,6 +34,8 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8443"))
 MAX_FRAME = 2_000_000
 STALE_MS = 3000
+FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru video și server
+RESERVE = 60  # secunde cât un număr dat prin /join rămâne al acelui telefon
 
 # sincronizare: toate camerele sunt redate cu aceeași întârziere, după cea mai lentă
 MIN_DELAY, MAX_DELAY = 0.3, 1.0  # secunde
@@ -50,6 +54,9 @@ faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
+editor = Editor()
+wide = None   # camera cu cadrul larg (toți în imagine), dacă există
+reserved = {}  # id -> când a fost dat prin /join
 snapshot = {"live": None, "mode": "auto", "cameras": []}
 screen_time = {}  # id -> secunde petrecute live
 senders = {}      # id -> (ip, moment), ca să prindem două telefoane pe același număr
@@ -75,10 +82,10 @@ def frame_at(cam):
 
 
 def record_sources():
-    with lock:
-        ids = [c["id"] for c in snapshot["cameras"]]
-    jpegs = {cam: frame_at(cam) for cam in ids}
-    return snapshot["live"], {cam: jpeg for cam, jpeg in jpegs.items() if jpeg}
+    shot = snapshot
+    jpegs = {c["id"]: frame_at(c["id"]) for c in shot["cameras"]}
+    info = ({c["id"]: c["score"] for c in shot["cameras"]}, {c["id"]: c["face"] for c in shot["cameras"]}, shot["wide"])
+    return shot["live"], {cam: jpeg for cam, jpeg in jpegs.items() if jpeg}, info
 
 
 recorder = Recorder(record_sources)
@@ -114,7 +121,7 @@ def adapt(rtts, now):
     worst = max(rtts, default=0)
     target = min(MAX_DELAY, max(MIN_DELAY, worst / 2000 + JITTER))
     delay += (target - delay) * 0.05  # schimbare lină, fără salturi în video
-    wanted = "low" if worst > 500 else "medium" if worst > 250 else "good"
+    wanted = "low" if worst > 500 or len(rtts) > 8 else "medium" if worst > 250 or len(rtts) > 4 else "good"
     order = list(PROFILES)
     if order.index(wanted) >= order.index(profile):  # mai slab: imediat
         profile, calm_since = wanted, now
@@ -146,7 +153,7 @@ def tick(dt=0.0):
                            "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
         adapt([c["rtt"] for c in active if not c["weak"]], now)
         scores = {c["id"]: c["score"] for c in active}
-        live = director.choose(scores, live, now)
+        live = editor.step(scores, {c["id"]: c["face"] for c in active}, wide, now)
         if manual in scores:
             live = manual
         if live is not None:
@@ -154,7 +161,7 @@ def tick(dt=0.0):
         for c in active:
             c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
         snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
-                    "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
+                    "wide": wide, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
 
 
 def direct():
@@ -167,28 +174,53 @@ def direct():
 
 
 def analyze_faces():
-    """Rulează analiza feței separat, pe cel mai nou cadru, ca să nu întârzie telefoanele."""
+    """Analiza feței în procese separate, pe cel mai nou cadru al fiecărei camere.
+
+    Cu multe camere, fiecare e analizată mai rar, dar nimic nu se adună în coadă.
+    """
     try:
         from ai.face import analyze
     except ModuleNotFoundError as e:
         if e.name != "ai.face":
             print("Analiza feței e oprită, lipsește:", e.name)
         return
-    done = {}
+    # câte un proces per grup de camere: o cameră ajunge mereu la același, care îi ține istoricul
+    workers = [ProcessPoolExecutor(max_workers=1) for _ in range(FACE_WORKERS)]
+    done, running = {}, {}
     while True:
         with lock:
             new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items() if done.get(cam) != c["time"]]
-        for cam, jpeg, stamp in new:
-            done[cam] = stamp
-            try:
-                value = min(1.0, max(0.0, float(analyze(cam, jpeg))))
-            except Exception as e:
-                print(f"ai.face, camera {cam}: {e!r}")
-                time.sleep(1)
-                continue
-            with lock:
-                faces[cam] = value
-        time.sleep(0.02)
+        try:
+            for cam, jpeg, stamp in new:
+                if cam not in running:
+                    done[cam] = stamp
+                    running[cam] = workers[cam % len(workers)].submit(analyze, cam, jpeg)
+        except RuntimeError:  # serverul se oprește
+            return
+        for cam, job in list(running.items()):
+            if job.done():
+                del running[cam]
+                try:
+                    value = min(1.0, max(0.0, float(job.result())))
+                except Exception as e:
+                    print(f"ai.face, camera {cam}: {e!r}")
+                    time.sleep(1)
+                    continue
+                with lock:
+                    faces[cam] = value
+        time.sleep(0.01)
+
+
+def join():
+    """Primul număr de cameră liber: un singur link pentru oricâte telefoane."""
+    now = time.monotonic()
+    with lock:
+        cam = 1
+        while ((cam in cameras and now - cameras[cam]["time"] < STALE_MS / 1000)
+               or now - reserved.get(cam, -RESERVE) < RESERVE):
+            cam += 1
+        reserved[cam] = now
+    return cam
 
 
 class Server(ThreadingHTTPServer):
@@ -229,6 +261,18 @@ class Handler(BaseHTTPRequestHandler):
                  "/camera-rtc": "camera_rtc.html"}
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
+        if path == "/join":  # linkul unic pentru telefoane; ?wide=1 pentru cadrul larg
+            global wide
+            query = parse_qs(urlparse(self.path).query)
+            cam = join()
+            if "wide" in query:
+                wide = cam
+            page = "camera-rtc" if "rtc" in query else "camera"
+            self.send_response(302)
+            self.send_header("Location", f"/{page}?cam={cam}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if path == "/record":
             return self.reply(recorder.status())
         fmt = path.removeprefix("/recording.")
@@ -252,7 +296,7 @@ class Handler(BaseHTTPRequestHandler):
         self.reply({"error": "not found"}, status=404)
 
     def do_POST(self):
-        global manual
+        global manual, wide
         url = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         length = int(self.headers.get("Content-Length") or 0)
@@ -278,6 +322,9 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == "/live" and (cam == "auto" or cam.isdigit()):
             with lock:
                 manual = None if cam == "auto" else int(cam)
+            return self.reply({"ok": True})
+        if url.path == "/wide" and cam.isdigit():  # cam=0: fără cadru larg
+            wide = int(cam) or None
             return self.reply({"ok": True})
         if not cam.isdigit():
             return self.reply({"error": "cam must be a number"}, status=400)
@@ -339,8 +386,8 @@ def main():
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()
     print(f"Dashboard:  https://localhost:{PORT}/")
-    for cam in (1, 2, 3):
-        print(f"Telefon {cam}:  https://{ip}:{PORT}/camera?cam={cam}")
+    print(f"Telefoane:  https://{ip}:{PORT}/join")
+    print(f"Cadru larg: https://{ip}:{PORT}/join?wide=1")
     if rtc:
         print(f"WebRTC:     https://{ip}:{PORT}/camera-rtc?cam=1")
     try:
