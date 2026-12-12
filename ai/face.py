@@ -1,6 +1,8 @@
 """Trăsăturile fețelor dintr-un cadru. Rulează în procesele de analiză ale serverului.
 
 features(cam, jpeg) -> {"faces": [...], "scene": 0..1}: câte un dict pe față, cu ID stabil între cadre.
+Fiecare față are și "box" (x, y, w, h în pixeli) și "crop" (gri 224x224 pentru modelul de vorbit).
+Detecția: lumină corectată, fețe găsite de YuNet, repere FaceLandmarker pe tăietura fiecărei fețe.
 Legarea în timp și cu sunetul (cine vorbește) e în ai/scene.py, în procesul principal.
 analyze(cam, jpeg) -> 0..1 rămâne pentru serverul vechi, până trece pe features + scene.
 Test: .venv/bin/python -m ai.face [poza.jpg]
@@ -8,7 +10,7 @@ Test: .venv/bin/python -m ai.face [poza.jpg]
 import itertools
 import math
 import time
-from collections import deque
+from collections import deque, namedtuple
 from pathlib import Path
 
 import cv2
@@ -17,6 +19,12 @@ import numpy as np
 from mediapipe.tasks.python import BaseOptions, vision
 
 MODEL = Path(__file__).with_name("face_landmarker.task")
+YUNET = Path(__file__).with_name("face_detection_yunet_2023mar.onnx")
+DETECTOR = "yunet"  # "mediapipe" = calea veche, detectorul MediaPipe pe tot cadrul
+YUNET_SCORE = 0.6   # pragul YuNet; sub el nu e față
+MARGIN = 0.4        # marginea tăieturii pentru FaceLandmarker (fracție din fața YuNet)
+CROP = 256          # latura tăieturii dată FaceLandmarker
+ASD = 224           # latura tăieturii gri pentru modelul de vorbit (TalkNet / Light-ASD)
 MAX_FACES = 6     # cadrul larg: toți oamenii din platou
 MATCH = 0.15      # cât se poate muta o față între două cadre analizate (fracție din cadru)
 KEEP = 1.5        # secunde cât își păstrează o față ID-ul după ce n-a mai fost găsită (ratări scurte)
@@ -40,6 +48,20 @@ _landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOpt
     output_face_blendshapes=True,
     output_facial_transformation_matrixes=True,
 ))
+# al doilea FaceLandmarker: o singură față pe tăietura de la YuNet
+_crop_landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+    base_options=BaseOptions(model_asset_path=str(MODEL)),
+    running_mode=vision.RunningMode.IMAGE,
+    num_faces=1,
+    min_face_detection_confidence=DETECT,
+    min_face_presence_confidence=DETECT,
+    output_face_blendshapes=True,
+    output_facial_transformation_matrixes=True,
+))
+# YuNet lipsește sau OpenCV e prea vechi: cădem pe calea veche
+_yunet = (cv2.FaceDetectorYN.create(str(YUNET), "", (320, 320), YUNET_SCORE, 0.3, 5000)
+          if hasattr(cv2, "FaceDetectorYN") and YUNET.exists() else None)
+Point = namedtuple("Point", "x y")
 _tracks = {}    # cam -> {id: (x, y, ultima dată văzută)}
 _ids = itertools.count(1)
 _previous = {}  # cam -> cadrul anterior, mic și gri
@@ -113,15 +135,73 @@ def scene(cam, pixels):
     return min(1.0, max(0.0, (diff - STILL) / (BUSY - STILL)))
 
 
+def light(pixels):
+    """Corectează lumina înainte de detecție: balans de alb gray-world (scoate dominanta albastră) + CLAHE pe L."""
+    means = pixels.reshape(-1, 3).mean(0)
+    balanced = np.clip(pixels * (means.mean() / np.maximum(means, 1e-3)), 0, 255).astype(np.uint8)
+    l, a, b = cv2.split(cv2.cvtColor(balanced, cv2.COLOR_BGR2LAB))
+    l = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(l)
+    return cv2.cvtColor(cv2.merge((l, a, b)), cv2.COLOR_LAB2BGR)
+
+
+def asd_crop(gray, box):
+    """Tăietura gri 224x224 în convenția TalkNet / Light-ASD, din cadrul gri original și caseta (x, y, w, h)."""
+    x, y, w, h = box
+    bs, cs = max(w, h) / 2, 0.4
+    bsi = int(bs * (1 + 2 * cs))
+    padded = cv2.copyMakeBorder(gray, bsi, bsi, bsi, bsi, cv2.BORDER_CONSTANT, value=110)
+    mx, my = x + w / 2 + bsi, y + h / 2 + bsi
+    face = padded[max(0, int(my - bs)):int(my + bs * (1 + 2 * cs)), max(0, int(mx - bs * (1 + cs))):int(mx + bs * (1 + cs))]
+    return cv2.resize(face, (ASD, ASD))
+
+
+def yunet_boxes(pixels):
+    """Cele mai mari MAX_FACES fețe găsite de YuNet, ca (x, y, w, h) în pixeli."""
+    h, w = pixels.shape[:2]
+    _yunet.setInputSize((w, h))
+    found = _yunet.detect(pixels)[1]
+    boxes = [tuple(int(v) for v in row[:4]) for row in found] if found is not None else []
+    return sorted((b for b in boxes if b[2] > 0 and b[3] > 0), key=lambda b: -b[2] * b[3])[:MAX_FACES]
+
+
+def landmark_crop(corrected, box):
+    """FaceLandmarker pe tăietura pătrată din jurul casetei; reperele revin în coordonate normalizate pe tot cadrul."""
+    h, w = corrected.shape[:2]
+    x, y, bw, bh = box
+    side = min(int(max(bw, bh) * (1 + 2 * MARGIN)), w, h)
+    x0 = min(max(int(x + bw / 2 - side / 2), 0), w - side)
+    y0 = min(max(int(y + bh / 2 - side / 2), 0), h - side)
+    crop = cv2.resize(corrected[y0:y0 + side, x0:x0 + side], (CROP, CROP))
+    result = _crop_landmarker.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(crop, cv2.COLOR_BGR2RGB)))
+    if not result.face_landmarks:
+        return None
+    marks = [Point((x0 + m.x * side) / w, (y0 + m.y * side) / h) for m in result.face_landmarks[0]]
+    matrix = result.facial_transformation_matrixes[0] if result.facial_transformation_matrixes else None
+    return marks, {b.category_name: b.score for b in result.face_blendshapes[0]}, matrix
+
+
 def features(cam, jpeg):
     pixels = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if pixels is None:
         raise ValueError("cadru JPEG invalid")
-    image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB))
-    result = _landmarker.detect(image)
-    matrices = result.facial_transformation_matrixes or [None] * len(result.face_landmarks)
-    faces = [face_features(marks, {b.category_name: b.score for b in shapes}, matrix)
-             for marks, shapes, matrix in zip(result.face_landmarks, result.face_blendshapes, matrices)]
+    h, w = pixels.shape[:2]
+    gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
+    corrected = light(pixels)
+    faces = []
+    if DETECTOR == "yunet" and _yunet is not None:
+        for box in yunet_boxes(corrected):
+            found = landmark_crop(corrected, box)
+            if found:
+                faces.append(face_features(*found) | {"box": box, "crop": asd_crop(gray, box)})
+    else:
+        image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB))
+        result = _landmarker.detect(image)
+        matrices = result.facial_transformation_matrixes or [None] * len(result.face_landmarks)
+        for marks, shapes, matrix in zip(result.face_landmarks, result.face_blendshapes, matrices):
+            xs, ys = [m.x * w for m in marks], [m.y * h for m in marks]
+            box = (int(min(xs)), int(min(ys)), int(max(xs) - min(xs)), int(max(ys) - min(ys)))
+            faces.append(face_features(marks, {b.category_name: b.score for b in shapes}, matrix)
+                         | {"box": box, "crop": asd_crop(gray, box)})
     track(cam, faces)
     return {"faces": faces, "scene": scene(cam, pixels)}
 
@@ -173,6 +253,6 @@ if __name__ == "__main__":
             data = features(98, photo)
         print(f"{1000 * (time.perf_counter() - start) / 5:.0f} ms/cadru, {len(data['faces'])} fețe")
         for f in data["faces"]:
-            print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in f.items() if k != "mouth"})
+            print({k: (round(v, 2) if isinstance(v, float) else v) for k, v in f.items() if k not in ("mouth", "crop")})
         assert len({f["id"] for f in data["faces"]}) == len(data["faces"])
     print("ok")

@@ -200,6 +200,12 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
 
 def ingest_audio(cam, samples, sample_rate, taken):
     """Păstrează PCM-ul original pentru export; nivelul RMS rămâne separat pentru regie."""
+    try:  # Light-ASD: t0 = momentul primului eșantion, același ceas monotonic ca stamp-ul cadrelor
+        from ai import asd
+        if asd.available():
+            asd.add_audio(cam, taken, samples, sample_rate)
+    except Exception:
+        pass
     with lock:
         # Fără maxlen în timpul REC: durata audio trebuie să fie egală cu durata video.
         # În rest păstrăm ultimele `delay` secunde: primele cadre ale unei înregistrări sunt de atunci.
