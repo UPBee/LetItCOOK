@@ -1,0 +1,110 @@
+"""WebRTC: primește video + audio de la telefoane și le dă serverului ca JPEG + volum (WEBRTC.md).
+
+Test: .venv/bin/python test_rtc.py
+"""
+import asyncio
+import threading
+import time
+
+import cv2  # vine cu mediapipe (requirements.txt)
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import MediaStreamError
+
+FPS = 12          # cel mult atâtea cadre pe secundă către server
+JPEG_QUALITY = 80
+OFFER_TIMEOUT = 15
+
+_loop = None
+_on_frame = None
+_peers = {}     # cam -> RTCPeerConnection
+_channels = {}  # cam -> data channel "control"
+_audio = {}     # cam -> [suma pătratelor, număr de eșantioane] de la ultimul cadru
+
+
+def start(on_frame):
+    """Pornește bucla asyncio într-un fir separat. on_frame(cam, jpeg, level, rtt)."""
+    global _loop, _on_frame
+    _on_frame = on_frame
+    _loop = asyncio.new_event_loop()
+    threading.Thread(target=_loop.run_forever, daemon=True, name="rtc").start()
+
+
+def offer(cam, sdp, type):
+    """Primește oferta telefonului, întoarce răspunsul. Blochează până e gata."""
+    return asyncio.run_coroutine_threadsafe(_offer(cam, sdp, type), _loop).result(OFFER_TIMEOUT)
+
+
+def command(cam, text):
+    channel = _channels.get(cam)
+    if channel is None or channel.readyState != "open":
+        return False
+    _loop.call_soon_threadsafe(channel.send, text)
+    return True
+
+
+async def _offer(cam, sdp, type):
+    old = _peers.pop(cam, None)
+    if old:
+        await old.close()  # telefonul s-a reconectat
+    pc = _peers[cam] = RTCPeerConnection()
+    _audio[cam] = [0.0, 0]
+
+    @pc.on("datachannel")
+    def on_channel(channel):
+        if channel.label == "control":
+            _channels[cam] = channel
+
+    @pc.on("track")
+    def on_track(track):
+        asyncio.ensure_future(_video(cam, track) if track.kind == "video" else _sound(cam, track))
+
+    @pc.on("connectionstatechange")
+    async def on_state():
+        if pc.connectionState in ("failed", "closed"):
+            await pc.close()
+            if _peers.get(cam) is pc:
+                del _peers[cam]
+                _channels.pop(cam, None)
+
+    await pc.setRemoteDescription(RTCSessionDescription(sdp=sdp, type=type))
+    await pc.setLocalDescription(await pc.createAnswer())  # aiortc așteaptă aici adunarea ICE
+    return {"sdp": pc.localDescription.sdp, "type": pc.localDescription.type}
+
+
+def _encode(frame):
+    ok, jpeg = cv2.imencode(".jpg", frame.to_ndarray(format="bgr24"), [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+    return jpeg.tobytes() if ok else None
+
+
+async def _video(cam, track):
+    last = 0.0
+    while True:
+        try:
+            frame = await track.recv()  # citim tot, ca să nu se adune întârziere
+        except MediaStreamError:
+            return
+        now = time.monotonic()
+        if now - last < 1 / FPS:
+            continue
+        last = now
+        jpeg = await _loop.run_in_executor(None, _encode, frame)  # nu blocăm bucla cu codarea
+        if jpeg:
+            total, count = _audio.get(cam, (0.0, 0))
+            _audio[cam] = [0.0, 0]
+            level = (total / count) ** 0.5 if count else 0.0
+            _on_frame(cam, jpeg, level, 0.0)  # shortcut: rtt 0, aiortc nu îl dă pe partea de primire
+
+
+async def _sound(cam, track):
+    while True:
+        try:
+            frame = await track.recv()
+        except MediaStreamError:
+            return
+        samples = frame.to_ndarray().astype(np.float32)
+        if frame.format.name.startswith("s16"):
+            samples /= 32768
+        acc = _audio.setdefault(cam, [0.0, 0])
+        acc[0] += float(np.square(samples).sum())
+        acc[1] += samples.size

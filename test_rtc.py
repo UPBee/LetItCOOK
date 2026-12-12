@@ -1,0 +1,76 @@
+"""Test rtc.py fără telefon: un client aiortc trimite video și un ton, ca un telefon.
+
+Rulare: .venv/bin/python test_rtc.py
+"""
+import asyncio
+import fractions
+import time
+
+import cv2
+import numpy as np
+from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc.mediastreams import AudioStreamTrack, VideoStreamTrack
+from av import AudioFrame, VideoFrame
+
+import rtc
+
+
+class Video(VideoStreamTrack):
+    """Ca telefonul: 1280x720, 30 de cadre pe secundă."""
+    async def recv(self):
+        pts, time_base = await self.next_timestamp()
+        pixels = np.full((720, 1280, 3), (pts // 3000) % 255, np.uint8)
+        frame = VideoFrame.from_ndarray(pixels, format="bgr24")
+        frame.pts, frame.time_base = pts, time_base
+        return frame
+
+
+class Tone(AudioStreamTrack):
+    """Ton de 440 Hz cu amplitudine 0.5 (RMS ≈ 0.35)."""
+    async def recv(self):
+        frame = await super().recv()  # tăcere, cu ritmul corect
+        t = (frame.pts + np.arange(frame.samples)) / frame.sample_rate
+        tone = (0.5 * 32767 * np.sin(2 * np.pi * 440 * t)).astype(np.int16)
+        out = AudioFrame.from_ndarray(tone.reshape(1, -1), format="s16", layout="mono")
+        out.pts, out.sample_rate, out.time_base = frame.pts, frame.sample_rate, fractions.Fraction(1, frame.sample_rate)
+        return out
+
+
+async def main():
+    got = []
+    rtc.start(lambda cam, jpeg, level, rtt: got.append((time.monotonic(), cam, jpeg, level, rtt)))
+
+    phone = RTCPeerConnection()
+    phone.addTrack(Video())
+    phone.addTrack(Tone())
+    control = phone.createDataChannel("control")
+    flips = []
+    control.on("message", flips.append)
+
+    await phone.setLocalDescription(await phone.createOffer())
+    answer = await asyncio.to_thread(rtc.offer, 1, phone.localDescription.sdp, phone.localDescription.type)
+    assert answer["type"] == "answer"
+    await phone.setRemoteDescription(RTCSessionDescription(**answer))
+
+    await asyncio.sleep(4)
+    assert await asyncio.to_thread(rtc.command, 1, "flip")
+    assert not rtc.command(2, "flip")  # camera 2 nu e conectată
+    await asyncio.sleep(1)
+    await phone.close()
+
+    assert flips == ["flip"], flips
+    assert len(got) > 10, f"doar {len(got)} cadre"
+    recent = [g for g in got if g[0] > got[-1][0] - 2]
+    fps = (len(recent) - 1) / (recent[-1][0] - recent[0][0])
+    assert fps <= rtc.FPS + 1, f"{fps:.1f} cadre/s"
+    _, cam, jpeg, level, rtt = got[-1]
+    image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
+    assert cam == 1 and image is not None, "JPEG invalid"
+    levels = [g[3] for g in got[5:]]
+    assert 0.2 < np.median(levels) < 0.5, f"volum {np.median(levels):.2f}, aștept ~0.35"
+    print(f"ok: {len(got)} cadre, {fps:.1f}/s, {image.shape[1]}x{image.shape[0]}, "
+          f"volum {np.median(levels):.2f}, {len(jpeg) // 1024} KB/cadru")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
