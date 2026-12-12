@@ -52,6 +52,19 @@ _cams = {}      # cam -> {"t", "faces": [id], "scene", "score", "wide_guess"}
 _wide = None    # camera marcată manual ca largă
 _quiet_since = None
 _boring = []    # [(început, sfârșit)] momente plictisitoare, în timpul serverului (monotonic)
+
+# Light-ASD dă pe telefoanele noastre scoruri mai mici decât pe datele lui de antrenare (la 20:23: max 0,41,
+# deci pragul ON nu era atins niciodată și regia credea că e liniște). Îl raportăm la scorurile acestei săli.
+CAL_WINDOW = 60.0     # s de scoruri A din care învățăm scala
+CAL_MIN = 40          # până la atâtea scoruri, A rămâne cum e
+CAL_LOW, CAL_HIGH = 30, 90   # percentilele: „gură care nu vorbește” și „vorbește clar”
+CAL_SPREAD = 0.12     # hi - lo cel puțin atât, ca zgomotul să nu fie umflat
+VOICE_ON = 0.35       # vocea unui microfon (director.loudness, 0..1 peste fondul lui) peste atât = vorbește cineva
+VOICE_HOLD = 0.6      # s: pauzele dintre cuvinte nu sunt liniște
+SILENT_FACTOR = 0.5   # niciun microfon nu aude voce: gura care se mișcă (mestecat, zâmbet) contează pe jumătate
+_a_hist = deque()     # (t, A brut)
+_voice = {}           # cam -> (t, nivel) ultimul nivel de voce
+_voice_on = -math.inf # ultimul moment în care un microfon a auzit voce
 _pairs = {}     # ((cam, id), (cam, id)) -> corelația netezită a gurilor
 _linked = set() # perechile legate acum (același om)
 _link_t = -math.inf
@@ -106,6 +119,35 @@ def measure(entry, now, times):
     energy = math.sqrt(sum(band_rms(np.interp(times, t_hist, shapes[:, k]), *BAND) ** 2 for k in range(shapes.shape[1])))
     return {"rhythm_rms": band_rms(mouth, *BAND), "chew_rms": band_rms(mouth, *CHEW), "energy": energy,
             "yawn_margin": min(recent) if len(recent) >= 3 else None, "yaw": hist[-1][1]["yaw"]}
+
+
+def voice(cam, level, now=None):
+    """Nivelul vocii de la microfonul camerei (0..1 peste zgomotul lui de fond), din server."""
+    global _voice_on
+    now = time.monotonic() if now is None else now
+    with _lock:
+        _voice[cam] = (now, level)
+        if level >= VOICE_ON:
+            _voice_on = now
+
+
+def voice_active(now):
+    """True = cineva vorbește (un microfon aude voce); None = nu avem microfoane, nu știm."""
+    if not any(now - t < 5 for t, _ in _voice.values()):
+        return None
+    return now - _voice_on <= VOICE_HOLD
+
+
+def calibrate(a, now):
+    """A (Light-ASD) pe scara acestei săli: tăcut ~0, vorbește clar ~1."""
+    _a_hist.append((now, a))
+    while _a_hist and now - _a_hist[0][0] > CAL_WINDOW:
+        _a_hist.popleft()
+    if len(_a_hist) < CAL_MIN:
+        return a
+    values = np.array([v for _, v in _a_hist])
+    lo, hi = np.percentile(values, CAL_LOW), np.percentile(values, CAL_HIGH)
+    return float(np.clip((a - lo) / max(CAL_SPREAD, hi - lo), 0.0, 1.0))
 
 
 def _asd_ok():
@@ -253,7 +295,11 @@ def add(cam, stamp, data):
             mouth = entry["hist"][-1][1]["open"]
             entry["rest"] = min(mouth, entry.get("rest", mouth) + (mouth - entry.get("rest", mouth)) * 0.002)
             raw = measure(entry, now, times)
-            p, detail = probability(raw, asd.score(cam, fid, now) if asd_on else None)
+            a = asd.score(cam, fid, now) if asd_on else None
+            p, detail = probability(raw, None if a is None else calibrate(a, now))
+            detail["A_raw"] = a
+            if voice_active(now) is False:
+                p *= SILENT_FACTOR
             entry["state"], entry["since"], changed = hysteresis(entry["state"], entry["since"], p, now)
             if changed and entry["state"]:
                 entry["onset"] = now - DETECT_LAG  # când a început probabil să vorbească (pentru tăietură)
@@ -334,6 +380,10 @@ def reset():
         if _asd_ok():
             asd.reset()
         _wide, _quiet_since, _linked, _link_t = None, None, set(), -math.inf
+        _a_hist.clear()
+        _voice.clear()
+        global _voice_on
+        _voice_on = -math.inf
 
 
 if __name__ == "__main__":
@@ -424,7 +474,7 @@ if __name__ == "__main__":
         reset()
         run(3, lambda t: {1: [face(1, talk(t), shapes=[talk(t)] * 13)], 2: [face(2, talk(t), shapes=[talk(t)] * 13)]})
         s = snapshot()
-        assert s["1:1"]["speaking"] and not s["2:2"]["speaking"] and s["1:1"]["A"] == 0.9, s
+        assert s["1:1"]["speaking"] and not s["2:2"]["speaking"] and s["1:1"]["A_raw"] == 0.9, s  # A = calibrat
     finally:
         asd = real
         reset()

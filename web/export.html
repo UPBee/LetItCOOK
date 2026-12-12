@@ -32,16 +32,17 @@
   <a class="button" href="/recording.vertical.mp4">Vertical 9:16</a>
   <a class="button" href="/recording.gif">GIF (primele 10 s)</a>
 </p>
-<p>În Premiere: dezarhivați, apoi File → Import → <code>final.xml</code>. Pistele, marcajele și pașii sunt explicați în <code>CITESTE.txt</code>. Înregistrarea nu are sunet.</p>
+<p>În Premiere: dezarhivați, apoi File → Import → <code>final.xml</code>. Pistele, marcajele și pașii sunt explicați în <code>CITESTE.txt</code>. Video-urile au sunet; pistele audio separate sunt și ele în zip.</p>
 <script>
 const $ = id => document.getElementById(id);
 
 function show(s) {
-  $('start').disabled = s.recording;
+  $('start').disabled = s.recording || s.saving;
   $('stop').disabled = !s.recording;
   $('downloads').hidden = !s.download;
   $('status').textContent = s.error ? 'Eroare: ' + s.error
     : s.recording ? `Înregistrează… ${s.seconds} s`
+    : s.saving ? `Se salvează ${s.seconds} s (montaj, sunet, zip)… poate dura cam cât filmarea`
     : s.download ? (s.seconds ? `Gata: ${s.seconds} s` : 'Ultima înregistrare e gata de descărcat') : 'Nimic înregistrat încă';
 }
 

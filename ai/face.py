@@ -9,6 +9,7 @@ Test: .venv/bin/python -m ai.face [poza.jpg]
 """
 import itertools
 import math
+import os
 import time
 from collections import deque, namedtuple
 from pathlib import Path
@@ -26,6 +27,7 @@ MARGIN = 0.4        # marginea tăieturii pentru FaceLandmarker (fracție din fa
 CROP = 256          # latura tăieturii dată FaceLandmarker
 ASD = 224           # latura tăieturii gri pentru modelul de vorbit (TalkNet / Light-ASD)
 MAX_FACES = 6     # cadrul larg: toți oamenii din platou
+WORK = 1280       # lățimea pe care lucrăm: lumina pe 1080p costa 28 ms, YuNet 20 ms (la 960 se pierd fețe în larg)
 MATCH = 0.15      # cât se poate muta o față între două cadre analizate (fracție din cadru)
 KEEP = 1.5        # secunde cât își păstrează o față ID-ul după ce n-a mai fost găsită (ratări scurte)
 DETECT = 0.25     # pragurile MediaPipe (implicit 0.5): pe lumină slabă/colorată fața scăpa des
@@ -155,12 +157,79 @@ def asd_crop(gray, box):
     return cv2.resize(face, (ASD, ASD))
 
 
+def _gpu_session():
+    """YuNet pe placa video (CUDA) prin onnxruntime-gpu; None = rămânem pe OpenCV (procesor).
+    OpenCV din pip nu știe CUDA, onnxruntime-gpu da. FACE_DEVICE=cpu îl oprește."""
+    if os.environ.get("FACE_DEVICE", "auto") == "cpu" or not YUNET.exists():
+        return None
+    try:
+        import onnxruntime as ort
+    except ImportError:
+        return None
+    if hasattr(ort, "preload_dlls"):  # Windows: CUDA/cuDNN din pachetele nvidia-* (onnxruntime-gpu[cuda,cudnn])
+        try:
+            ort.preload_dlls()
+        except Exception:
+            pass
+    if "CUDAExecutionProvider" not in ort.get_available_providers():
+        print("[face] onnxruntime fără CUDA: YuNet rămâne pe procesor")
+        return None
+    try:
+        session = ort.InferenceSession(str(YUNET), providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+    except Exception as e:
+        print("[face] YuNet pe CUDA nu pornește, rămâne pe procesor:", e)
+        return None
+    if "CUDAExecutionProvider" not in session.get_providers():
+        return None
+    print("[face] YuNet pe CUDA")
+    return session
+
+
+_yunet_gpu = _gpu_session()
+
+
+def yunet_decode(outputs, w, h, score_min=YUNET_SCORE, nms=0.3):
+    """Ieșirile brute YuNet 2023mar (cls/obj/bbox pe pașii 8, 16, 32) -> casete (x, y, w, h, scor).
+    Aceeași decodare ca în OpenCV (modules/objdetect/src/face_detect.cpp), ca CUDA și procesorul să dea la fel."""
+    pad_w = (w - 1) // 32 * 32 + 32
+    boxes, scores = [], []
+    for stride in (8, 16, 32):
+        cols, rows = pad_w // stride, len(outputs[f"cls_{stride}"].reshape(-1)) // (pad_w // stride)
+        cls = np.clip(outputs[f"cls_{stride}"].reshape(-1), 0, 1)
+        obj = np.clip(outputs[f"obj_{stride}"].reshape(-1), 0, 1)
+        score = np.sqrt(cls * obj)
+        keep = np.nonzero(score >= score_min)[0]
+        if not len(keep):
+            continue
+        bbox = outputs[f"bbox_{stride}"].reshape(-1, 4)[keep]
+        r, c = keep // cols, keep % cols
+        cx, cy = (c + bbox[:, 0]) * stride, (r + bbox[:, 1]) * stride
+        bw, bh = np.exp(bbox[:, 2]) * stride, np.exp(bbox[:, 3]) * stride
+        boxes += np.stack([cx - bw / 2, cy - bh / 2, bw, bh], 1).tolist()
+        scores += score[keep].tolist()
+    picked = cv2.dnn.NMSBoxes(boxes, scores, score_min, nms) if boxes else []
+    return [(*boxes[i], scores[i]) for i in np.array(picked).reshape(-1)]
+
+
+def _yunet_raw_gpu(pixels):
+    h, w = pixels.shape[:2]
+    pad = np.zeros(((h - 1) // 32 * 32 + 32, (w - 1) // 32 * 32 + 32, 3), np.uint8)
+    pad[:h, :w] = pixels
+    blob = pad.transpose(2, 0, 1)[None].astype(np.float32)  # BGR 0-255, ca blobFromImage
+    names = [o.name for o in _yunet_gpu.get_outputs()]
+    return dict(zip(names, _yunet_gpu.run(names, {_yunet_gpu.get_inputs()[0].name: blob})))
+
+
 def yunet_boxes(pixels):
     """Cele mai mari MAX_FACES fețe găsite de YuNet, ca (x, y, w, h) în pixeli."""
     h, w = pixels.shape[:2]
-    _yunet.setInputSize((w, h))
-    found = _yunet.detect(pixels)[1]
-    boxes = [tuple(int(v) for v in row[:4]) for row in found] if found is not None else []
+    if _yunet_gpu is not None:
+        found = [row[:4] for row in yunet_decode(_yunet_raw_gpu(pixels), w, h)]
+    else:
+        _yunet.setInputSize((w, h))
+        found = _yunet.detect(pixels)[1]
+        found = [row[:4] for row in found] if found is not None else []
+    boxes = [tuple(int(v) for v in row) for row in found]
     return sorted((b for b in boxes if b[2] > 0 and b[3] > 0), key=lambda b: -b[2] * b[3])[:MAX_FACES]
 
 
@@ -180,10 +249,14 @@ def landmark_crop(corrected, box):
     return marks, {b.category_name: b.score for b in result.face_blendshapes[0]}, matrix
 
 
-def features(cam, jpeg):
+def features(cam, jpeg, stamp=None):
+    """stamp = momentul cadrului (ceasul serverului). Urmărirea fețelor merge după el, nu după ceasul de acum:
+    altfel, când analiza rămâne în urmă (procesor plin), fiecare față primea alt ID și Light-ASD o lua de la zero."""
     pixels = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
     if pixels is None:
         raise ValueError("cadru JPEG invalid")
+    if pixels.shape[1] > WORK:  # coordonatele ies normalizate, deci restul nu se schimbă
+        pixels = cv2.resize(pixels, (WORK, round(pixels.shape[0] * WORK / pixels.shape[1])), interpolation=cv2.INTER_AREA)
     h, w = pixels.shape[:2]
     gray = cv2.cvtColor(pixels, cv2.COLOR_BGR2GRAY)
     corrected = light(pixels)
@@ -202,7 +275,7 @@ def features(cam, jpeg):
             box = (int(min(xs)), int(min(ys)), int(max(xs) - min(xs)), int(max(ys) - min(ys)))
             faces.append(face_features(marks, {b.category_name: b.score for b in shapes}, matrix)
                          | {"box": box, "crop": asd_crop(gray, box)})
-    track(cam, faces)
+    track(cam, faces, stamp)
     return {"faces": faces, "scene": scene(cam, pixels)}
 
 

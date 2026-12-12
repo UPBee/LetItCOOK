@@ -71,7 +71,7 @@ else:
     rec = recorder.Recorder(lambda: (1, {1: jpeg}, ({1: 0.9}, {1: None}, None)))
     rec.start()
     time.sleep(1.2)
-    done = rec.stop()
+    done = rec.stop(wait=True)
     assert done["download"] and not done["error"], done
     names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
     assert sorted(n.split("/")[1] for n in names) == ["CITESTE.txt", "cam1.mp4", "cuts.csv", "final.mp4", "final.xml",
@@ -130,7 +130,7 @@ if "cv2" in globals():
     real = recorder.Recorder(server.record_sources)
     real.start()
     time.sleep(0.6)
-    done = real.stop()
+    done = real.stop(wait=True)
     assert done["download"] and not done["error"], done
     assert (real.folder / "final.mp4").stat().st_size > 500
 

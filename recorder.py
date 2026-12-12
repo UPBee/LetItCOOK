@@ -275,7 +275,7 @@ class Recorder:
     def export(self, fmt):
         """Calea fișierului în formatul cerut (convertit la prima cerere) sau None."""
         with self.lock:
-            if self.status()["recording"] or not self.folder:
+            if (self.thread and self.thread.is_alive()) or not self.folder:  # nici cât se salvează
                 return None
             if fmt == "zip":
                 archive = self.folder.with_suffix(".zip")
@@ -290,12 +290,13 @@ class Recorder:
     def status(self):
         active = bool(self.thread and self.thread.is_alive())
         done = not active and self.folder and (self.folder.with_suffix(".zip")).exists()
-        return {"recording": active, "seconds": round(self.frames / FPS, 1),
+        saving = active and self.stopping.is_set()  # filmarea s-a oprit, exportul încă lucrează
+        return {"recording": active and not saving, "saving": saving, "seconds": round(self.frames / FPS, 1),
                 "download": "/recording.zip" if done else None, "error": self.error}
 
     def start(self):
         with self.lock:
-            if not self.status()["recording"]:
+            if not (self.thread and self.thread.is_alive()):  # nici în timpul salvării
                 import cv2  # noqa: F401  (eroare clară dacă lipsește)
                 self.folder = ROOT / datetime.now().strftime("%Y%m%d-%H%M%S")
                 self.folder.mkdir(parents=True, exist_ok=True)
@@ -308,11 +309,13 @@ class Recorder:
                 self.thread.start()
         return self.status()
 
-    def stop(self):
+    def stop(self, wait=False):
+        """Oprește filmarea; salvarea (montaj, sunet, zip) continuă în fundal. status()["saving"] cât lucrează."""
         with self.lock:
             if self.thread:
                 self.stopping.set()
-                self.thread.join()
+                if wait:
+                    self.thread.join()
         return self.status()
 
     def _run(self):

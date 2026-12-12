@@ -45,6 +45,18 @@ PORT = int(os.environ.get("PORT", "8443"))
 MAX_FRAME = 2_000_000
 STALE_MS = 3000
 FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru video și server
+ANALYSIS_FPS = float(os.environ.get("ANALYSIS_FPS", "10"))  # analize pe secundă pe cameră; mai des doar ardea procesorul
+
+
+def _worker_init():
+    """Fiecare proces de analiză cu un singur fir: 4 procese x toate nucleele = procesor sufocat."""
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        os.environ[name] = "1"
+    try:
+        import cv2
+        cv2.setNumThreads(1)
+    except ImportError:
+        pass
 RESERVE = 60  # secunde cât un număr dat prin /join rămâne al acelui telefon
 
 # sincronizare: toate camerele sunt redate cu aceeași întârziere, după cea mai lentă
@@ -182,6 +194,8 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
             conflicts[cam] = now
         senders[cam] = (ip, now)
         voice = director.loudness(cam, level)
+        if scene:
+            scene.voice(cam, voice, now)  # microfonul spune dacă vorbește cineva; imaginea spune cine
         if level > 0:
             heard[cam] = now
             silent_since.pop(cam, None)
@@ -288,25 +302,45 @@ def analyze_faces():
         if e.name != "ai.face":
             print("Analiza feței e oprită, lipsește:", e.name)
         return
+    from concurrent.futures.process import BrokenProcessPool
+
+    def worker():
+        return ProcessPoolExecutor(max_workers=1, initializer=_worker_init)
+
     # câte un proces per grup de camere: o cameră ajunge mereu la același, care îi ține istoricul
-    workers = [ProcessPoolExecutor(max_workers=1) for _ in range(FACE_WORKERS)]
-    done, running = {}, {}
+    workers = [worker() for _ in range(FACE_WORKERS)]
+    done, running, last = {}, {}, {}
     while True:
+        now = time.monotonic()
         with lock:
-            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items() if done.get(cam) != c["time"]]
-        try:
-            for cam, jpeg, stamp in new:
-                if cam not in running:
-                    done[cam] = stamp
-                    running[cam] = workers[cam % len(workers)].submit(features, cam, jpeg), stamp
-        except RuntimeError:  # serverul se oprește
-            return
-        for cam, (job, stamp) in list(running.items()):
+            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items()
+                   if done.get(cam) != c["time"] and now - last.get(cam, 0.0) >= 1 / ANALYSIS_FPS]
+        for cam, jpeg, stamp in new:
+            if cam in running:
+                continue
+            slot = cam % len(workers)
+            try:
+                running[cam] = workers[slot].submit(features, cam, jpeg, stamp), stamp, workers[slot]
+            except BrokenProcessPool:
+                print(f"ai.face: procesul camerei {cam} a murit, pornesc altul")
+                workers[slot] = worker()  # analiza continuă
+                continue
+            except RuntimeError:  # serverul se oprește
+                return
+            done[cam], last[cam] = stamp, now
+        for cam, (job, stamp, pool) in list(running.items()):
             if job.done():
                 del running[cam]
                 try:
                     value = scene.add(cam, stamp, job.result())  # stamp = când a sosit cadrul, ca și sunetul
                     wide_guess = next(iter(scene.wide_cams()), None)
+                except BrokenProcessPool:
+                    slot = cam % len(workers)
+                    if workers[slot] is pool:  # alte camere de pe același proces nu-l mai repornesc o dată
+                        print(f"ai.face: procesul camerei {cam} a murit, pornesc altul")
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        workers[slot] = worker()
+                    continue
                 except Exception as e:
                     print(f"ai.face, camera {cam}: {e!r}")
                     time.sleep(1)
@@ -502,12 +536,34 @@ def certificate():
     cert, key = ROOT / "certs" / "cert.pem", ROOT / "certs" / "key.pem"
     if not (cert.exists() and key.exists()):
         cert.parent.mkdir(exist_ok=True)
-        subprocess.run(
-            ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "7",
-             "-subj", "/CN=hackstage", "-keyout", str(key), "-out", str(cert)],
-            check=True, capture_output=True,
-        )
+        if shutil.which("openssl"):
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "7",
+                 "-subj", "/CN=hackstage", "-keyout", str(key), "-out", str(cert)],
+                check=True, capture_output=True,
+            )
+        else:  # Windows de obicei n-are openssl; cryptography vine cu aiortc
+            _self_signed(cert, key)
     return cert, key
+
+
+def _self_signed(cert, key):
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from cryptography.x509.oid import NameOID
+
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "hackstage")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    certificate = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(private.public_key())
+                   .serial_number(x509.random_serial_number()).not_valid_before(now)
+                   .not_valid_after(now + datetime.timedelta(days=7)).sign(private, hashes.SHA256()))
+    key.write_bytes(private.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                                          serialization.NoEncryption()))
+    cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
 
 
 def main():
@@ -531,7 +587,7 @@ def main():
     except KeyboardInterrupt:
         print("Opresc…")
     finally:
-        recorder.stop()  # o înregistrare în curs se salvează, nu se pierde
+        recorder.stop(wait=True)  # o înregistrare în curs se salvează, nu se pierde
 
 
 if __name__ == "__main__":

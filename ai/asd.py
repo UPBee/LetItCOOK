@@ -55,8 +55,13 @@ def _load():
                         m.to(cand).logits(torch.zeros(1, 100, 13, device=cand), torch.zeros(1, 25, 112, 112, device=cand))
                         dev = cand
                         break
-                    except Exception:
+                    except Exception as e:  # ex. RTX 50xx cu un torch fără sm_120: trebuie torch cu cu128
+                        print(f"[asd] {cand} nu merge ({str(e).splitlines()[0][:120]}), încerc altceva")
                         m.to("cpu")
+            if dev == "cpu":
+                torch.set_num_threads(min(4, torch.get_num_threads()))  # nu luăm tot procesorul serverului
+            name = torch.cuda.get_device_name(0) if dev == "cuda" else dev
+            print(f"[asd] Light-ASD pe {name}")
             _net = (m, dev, torch, mfcc)
         except Exception as e:  # torch / weights lipsa
             print(f"[asd] indisponibil: {e}")

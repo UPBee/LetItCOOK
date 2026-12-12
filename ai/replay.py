@@ -65,6 +65,7 @@ def main():
     ap.add_argument("path")
     ap.add_argument("--fps", type=float, default=10)
     ap.add_argument("--seconds", type=float, default=None)
+    ap.add_argument("--wide", type=int, default=None, help="camera cadrului larg, ca ?wide=1 în live")
     a = ap.parse_args()
     src = sources(a.path)
     if not src:
@@ -82,9 +83,13 @@ def main():
     for cam, (v, w) in src.items():
         caps[cam] = cv2.VideoCapture(str(v))
         native[cam] = caps[cam].get(cv2.CAP_PROP_FPS) or 30
-        if w and use_asd:
+        if w:
             audio[cam] = read_wav(w)
     scene.reset()
+    if a.wide is not None:
+        scene.set_wide(a.wide)
+    from . import director
+    log = []  # (scoruri, fețe, larg) pe pași, ca înregistrarea, pentru regizor
     seen = defaultdict(int)     # cam -> cadre analizate
     with_face = defaultdict(int)
     speak = defaultdict(int)    # "cam:id" -> pași cu vorbire
@@ -104,7 +109,13 @@ def main():
                 continue
             if cam in audio:
                 x, rate = audio[cam]
-                asd.add_audio(cam, lo, x[int(lo * rate):int(hi * rate)], rate)
+                if use_asd:
+                    asd.add_audio(cam, lo, x[int(lo * rate):int(hi * rate)], rate)
+                # nivelul vocii ca în live: RMS pe bucăți de ~33 ms -> director.loudness -> scene.voice
+                for t0 in np.arange(lo, hi, 1 / 30):
+                    chunk = x[int(t0 * rate):int((t0 + 1 / 30) * rate)].astype(np.float32) / 32768
+                    if len(chunk):
+                        scene.voice(cam, director.loudness(cam, float(np.sqrt(np.mean(chunk ** 2)))), t0)
             while idx[cam] / a.fps < hi:
                 t = idx[cam] / a.fps
                 want = int(round(t * native[cam]))  # cadrul nativ cel mai apropiat de t
@@ -114,7 +125,7 @@ def main():
                     done.add(cam)
                     break
                 ok, buf = cv2.imencode(".jpg", frame)
-                data = face.features(cam, buf.tobytes())
+                data = face.features(cam, buf.tobytes(), t)
                 scene.add(cam, t, data)
                 seen[cam] += 1
                 with_face[cam] += bool(data["faces"])
@@ -122,6 +133,7 @@ def main():
                 idx[cam] += 1
         snap = scene.snapshot()
         steps += 1
+        log.append(({cam: scene.score(cam) or 0.0 for cam in caps}, {}, scene.wide_cams() and next(iter(scene.wide_cams()))))
         parts = []
         for cam in caps:
             fs = [e for e in snap.values() if e["cam"] == cam]
@@ -132,6 +144,15 @@ def main():
         print(f"t={hi:5.1f}s  " + " | ".join(parts))
 
     print("\n--- sumar ---")
+    from .edit import refine
+    rate = 1 / STEP
+    cuts = refine(log, rate)
+    shown = {}
+    for i, (start, cam) in enumerate(cuts):
+        end = cuts[i + 1][0] if i + 1 < len(cuts) else len(log)
+        shown[cam] = shown.get(cam, 0) + (end - start) / rate
+    print("regizorul (refine):", " ".join(f"{s / rate:.1f}s→cam{c}" for s, c in cuts))
+    print("timp pe ecran:", ", ".join(f"cam{c} {v:.0f}s" for c, v in sorted(shown.items())))
     for cam in caps:
         n = seen[cam] or 1
         print(f"cam{cam}: {seen[cam]} cadre, {100 * with_face[cam] / n:.0f}% cu cel puțin o față")
