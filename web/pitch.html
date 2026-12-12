@@ -58,4 +58,23 @@ document.querySelector('.architecture .output:last-of-type span').textContent='S
 document.querySelector('.demo .eyebrow').textContent='INTERACTIVE SIMULATION / SELECT A CAMERA, THEN WRAP';
 document.querySelector('.logo-card').addEventListener('pointermove',e=>{if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;const r=e.currentTarget.getBoundingClientRect();e.currentTarget.style.transform=`rotateY(${(e.clientX-r.left-r.width/2)/25}deg) rotateX(${-(e.clientY-r.top-r.height/2)/30}deg)`});document.querySelector('.logo-card').addEventListener('pointerleave',e=>e.currentTarget.style.transform='');
 show(0);
-</script></body></html>
+</script>
+<style>
+.file-stack{perspective:900px;overflow:visible}
+.nightmare.active .file{animation:fileDrop 1.15s cubic-bezier(.22,.7,.25,1) both;transform-origin:30% 50%}
+.nightmare.active .file:nth-child(1){animation-delay:.12s}
+.nightmare.active .file:nth-child(2){animation-delay:.30s}
+.nightmare.active .file:nth-child(3){animation-delay:.48s}
+.nightmare.active .file:nth-child(4){animation-delay:.66s}
+.nightmare.active .file:nth-child(5){animation-delay:.84s}
+@keyframes fileDrop{
+  0%{opacity:0;transform:translate3d(35px,-65vh,100px) rotateZ(-19deg) rotateX(30deg)}
+  12%{opacity:1}
+  58%{transform:translate3d(0,12px,0) rotateZ(5deg) rotateX(-4deg)}
+  73%{transform:translate3d(-5px,-19px,12px) rotateZ(-4deg) rotateX(3deg)}
+  86%{transform:translate3d(2px,5px,0) rotateZ(2deg)}
+  100%{opacity:1;transform:translate3d(0,0,0) rotateZ(var(--r,0deg))}
+}
+@media(prefers-reduced-motion:reduce){.nightmare.active .file{animation:none!important;opacity:1;transform:rotate(var(--r,0deg))}}
+</style>
+</body></html>
