@@ -142,11 +142,8 @@ def tick(dt=0.0):
                 continue
             weak = c["rtt"] > WEAK_RTT or age > WEAK_RTT
             face = faces.get(cam)
-            # fără analiza feței contează doar vocea
-            score = c["voice"] if face is None else c["voice"] * (0.3 + 0.7 * face)
+            score = director.combine(cam, c["voice"], face)  # imaginea înaintea vocii
             mic = now - heard.get(cam, -NO_MIC) < NO_MIC
-            if not mic and face is not None:
-                score = 0.6 * face  # fără microfon, fața singură tot poate prelua
             if weak:
                 score = 0.0  # regia nu trece pe o cameră care sacadează
             active.append({"rtt": round(c["rtt"]), "weak": weak, "mic": mic, "id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,

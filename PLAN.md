@@ -19,7 +19,7 @@ telefoane ── HTTPS: cadre JPEG + volum ──> Mac (server Python) ──> d
 
 1. **Sunet** (gata): volumul fiecărui telefon peste zgomotul lui de fond.
 2. **FACS** (de făcut): mișcarea gurii din unitățile de acțiune AU25 (buze deschise) și AU26 (maxilar coborât), cu MediaPipe Face Landmarker. Contează mișcarea, nu doar gura deschisă.
-3. `score = voce * (0.3 + 0.7 * față)`. Camera se schimbă cel mult o dată la 1,5 s.
+3. `score = director.combine(...)`: imaginea (vorbire, față spre cameră, reacție, mișcare) contează 0,75, vocea 0,25; cu un singur microfon decide doar imaginea. Camera se schimbă cel mult o dată la 1,5 s.
 
 ## Sincronizare
 

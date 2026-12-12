@@ -8,7 +8,7 @@ from ai.director import HOLD, MARGIN, MIN_SCORE  # pragurile rămân într-un si
 QUIET = 3.0         # după atâta liniște trecem pe cadrul larg
 LONG = 12.0         # prim-plan prea lung: o respirație pe cadrul larg
 BREATHER = 3.0
-TALKING_FACE = 0.4  # două fețe peste atât = vorbesc deodată
+TALKING_FACE = 0.5  # două peste atât = vorbesc deodată (fără vorbire, ai/face.py dă cel mult 0,45)
 SMOOTH = 0.5        # rafinare: media pe ±0,5 s, adică regia "vede" și puțin în viitor
 MIN_SHOT = 2.0      # rafinare: fără cadre mai scurte de atât
 
