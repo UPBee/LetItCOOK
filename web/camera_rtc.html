@@ -23,7 +23,7 @@
 <script>
 const cam = Number(new URLSearchParams(location.search).get('cam')) || 1;
 const $ = id => document.getElementById(id);
-let facing = 'environment', stream, pc, retry;
+let facing = 'environment', stream, pc, retry, connectingSince = 0;
 
 $('title').textContent = 'Camera ' + cam + ' · WebRTC';
 $('fallback').href = '/camera?cam=' + cam;
@@ -47,8 +47,13 @@ async function connect() {
   peer.createDataChannel('control').onmessage = e => { if (e.data === 'flip') flip(); };
   peer.onconnectionstatechange = () => {
     if (peer !== pc) return;
-    say({ connected: 'Trimit către server', connecting: 'Mă conectez…' }[peer.connectionState] || 'Fără legătură, reîncerc…');
+    say({ connected: 'Conectat · WebRTC activ', connecting: 'Mă conectez… ICE', completed: 'Conectat · WebRTC activ', failed: 'WebRTC blocat · verifică aceeași rețea', disconnected: 'WebRTC întrerupt · reîncerc' }[peer.connectionState] || 'Fără legătură, reîncerc…');
     if (['failed', 'disconnected'].includes(peer.connectionState)) later();
+  };
+  peer.oniceconnectionstatechange = () => {
+    if (peer !== pc || ['connected', 'completed'].includes(peer.iceConnectionState)) return;
+    if (peer.iceConnectionState === 'checking') say('Mă conectez… verific traseul video');
+    if (peer.iceConnectionState === 'failed') say('WebRTC blocat · folosește varianta JPEG');
   };
   try {
     await peer.setLocalDescription(await peer.createOffer());
@@ -66,6 +71,14 @@ async function connect() {
     const answer = await res.json();
     if (!res.ok) throw new Error(answer.error);
     await peer.setRemoteDescription(answer);
+    connectingSince = Date.now();
+    setTimeout(() => {
+      if (peer === pc && !['connected', 'completed'].includes(peer.iceConnectionState)) {
+        say('WebRTC nu găsește traseu UDP · folosește varianta JPEG');
+        $('fallback').textContent = 'Deschide varianta JPEG acum';
+        $('fallback').focus();
+      }
+    }, 10000);
   } catch (e) {
     if (peer !== pc) return;
     say(e.message);
