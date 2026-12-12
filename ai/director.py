@@ -7,7 +7,10 @@ import math
 import time
 from collections import deque
 
-from ai import scene
+try:
+    from ai import scene  # cere numpy; fără el serverul merge, doar fără analiza feței
+except ImportError:
+    scene = None
 
 HOLD = 1.5        # secunde minime pe o cameră, ca imaginea să nu sară
 MIN_SCORE = 0.3   # sub atât considerăm că pe cameră nu se întâmplă nimic (fața nemișcată dă cel mult 0.25)
@@ -42,7 +45,7 @@ def loudness(cam, level):
 
 def combine(cam, voice, face):
     """Scorul regiei este exclusiv vizual; voice rămâne doar telemetrie/export."""
-    detailed = scene.score(cam, time.monotonic())
+    detailed = scene.score(cam, time.monotonic()) if scene else None
     if detailed is not None:
         return detailed  # ai/scene.py: ritm facial, reacție și mișcare, fără audio
     return face if face is not None else 0.0

@@ -19,6 +19,8 @@ from mediapipe.tasks.python import BaseOptions, vision
 MODEL = Path(__file__).with_name("face_landmarker.task")
 MAX_FACES = 6     # cadrul larg: toți oamenii din platou
 MATCH = 0.15      # cât se poate muta o față între două cadre analizate (fracție din cadru)
+KEEP = 1.5        # secunde cât își păstrează o față ID-ul după ce n-a mai fost găsită (ratări scurte)
+DETECT = 0.25     # pragurile MediaPipe (implicit 0.5): pe lumină slabă/colorată fața scăpa des
 STILL, BUSY = 3, 15  # diferența medie între cadre (0..255): zgomot de cameră / mișcare multă
 
 # formele gurii care se schimbă când vorbești, nu când mesteci sau caști (articulația)
@@ -33,10 +35,12 @@ _landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOpt
     base_options=BaseOptions(model_asset_path=str(MODEL)),
     running_mode=vision.RunningMode.IMAGE,
     num_faces=MAX_FACES,
+    min_face_detection_confidence=DETECT,
+    min_face_presence_confidence=DETECT,
     output_face_blendshapes=True,
     output_facial_transformation_matrixes=True,
 ))
-_tracks = {}    # cam -> {id: (x, y)} pozițiile din cadrul anterior
+_tracks = {}    # cam -> {id: (x, y, ultima dată văzută)}
 _ids = itertools.count(1)
 _previous = {}  # cam -> cadrul anterior, mic și gri
 
@@ -82,17 +86,20 @@ def face_features(landmarks, shapes, matrix):
     }
 
 
-def track(cam, faces):
-    """Dă fiecărei fețe ID-ul celei mai apropiate fețe din cadrul anterior, sau unul nou."""
-    old = dict(_tracks.get(cam, {}))
-    pairs = sorted(((math.dist((f["x"], f["y"]), xy), i, fid) for i, f in enumerate(faces) for fid, xy in old.items()))
+def track(cam, faces, now=None):
+    """Dă fiecărei fețe ID-ul celei mai apropiate fețe văzute în ultimele KEEP secunde, sau unul nou."""
+    now = time.monotonic() if now is None else now
+    old = {fid: v for fid, v in _tracks.get(cam, {}).items() if now - v[2] <= KEEP}
+    pairs = sorted((math.dist((f["x"], f["y"]), v[:2]), i, fid) for i, f in enumerate(faces) for fid, v in old.items())
+    free = dict(old)
     for dist, i, fid in pairs:
-        if dist <= MATCH and "id" not in faces[i] and fid in old:
+        if dist <= MATCH and "id" not in faces[i] and fid in free:
             faces[i]["id"] = fid
-            del old[fid]
+            del free[fid]
     for f in faces:
         f.setdefault("id", next(_ids))
-    _tracks[cam] = {f["id"]: (f["x"], f["y"]) for f in faces}
+    # fețele negăsite acum rămân ținute minte până expiră KEEP
+    _tracks[cam] = old | {f["id"]: (f["x"], f["y"], now) for f in faces}
 
 
 def scene(cam, pixels):
@@ -151,6 +158,14 @@ if __name__ == "__main__":
     a2, b2, c2 = {"x": 0.32, "y": 0.5}, {"x": 0.69, "y": 0.52}, {"x": 0.5, "y": 0.2}
     track(7, [b2, c2, a2])
     assert (a2["id"], b2["id"]) == (a["id"], b["id"]) and c2["id"] not in (a["id"], b["id"])
+    # o ratare scurtă nu schimbă ID-ul; după KEEP secunde, fața e una nouă
+    t0 = time.monotonic()
+    track(8, [x := {"x": 0.5, "y": 0.5}], t0)
+    track(8, [], t0 + 0.5)
+    track(8, [y := {"x": 0.51, "y": 0.5}], t0 + 1.0)
+    track(8, [], t0 + 1.2)
+    track(8, [z := {"x": 0.51, "y": 0.5}], t0 + 1.0 + KEEP + 0.1)
+    assert x["id"] == y["id"] != z["id"]
     if len(sys.argv) > 1:
         photo = Path(sys.argv[1]).read_bytes()
         start = time.perf_counter()
