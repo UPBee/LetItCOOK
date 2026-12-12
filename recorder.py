@@ -325,16 +325,17 @@ class Recorder:
             save("scores.json", json.dumps(log))  # primul: rămâne chiar dacă restul eșuează
             save("cuts.csv", csv(cuts, total))
             save("timeline.edl", nle.edl(title, cuts, total, FPS))
-            save("timeline.xml", nle.premiere_xml(self.folder, title + " live", cuts, log, FPS, SIZE))
+            save("timeline.xml", nle.premiere_xml(self.folder, title + " live", cuts, log, FPS, SIZE, "audio_program.wav"))
             final = refine(log, FPS)  # rafinarea: aceleași reguli, dar cu tot filmul în față
             marks = nle.markers(final, log, FPS)
-            save("final.xml", nle.premiere_xml(self.folder, title + " final", final, log, FPS, SIZE))
+            if audio_tracks:  # înaintea XML-ului, ca să-l poată pune pe pistă
+                _write_wav(self.folder / "audio_final.wav", _program_audio(audio_tracks, final, total))
+            save("final.xml", nle.premiere_xml(self.folder, title + " final", final, log, FPS, SIZE, "audio_final.wav"))
             save("markers.csv", nle.markers_csv(marks, FPS))
             save("markers_resolve.edl", nle.resolve_markers(title, marks, FPS))
             save("CITESTE.txt", nle.GUIDE)
             render(self.folder, final, total)
             if audio_tracks:
-                _write_wav(self.folder / "audio_final.wav", _program_audio(audio_tracks, final, total))
                 _mux_audio(self.folder / "final.mp4", self.folder / "audio_final.wav")
         except Exception as e:
             self.error = repr(e)
