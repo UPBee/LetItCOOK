@@ -19,7 +19,8 @@ SR = 16000
 AUDIO_KEEP = 5.0   # s de audio pastrate per camera
 FACE_KEEP = 2.0    # s de crop-uri pastrate per fata
 MIN_COVER = 0.6    # fractia minima din fereastra acoperita de cadre de fata
-GAP_TOL = 0.15     # s: un pas din grila e "acoperit" daca cel mai apropiat crop e mai aproape de atat
+GAP_TOL = 0.25     # s: un pas din grila e "acoperit" daca cel mai apropiat crop e mai aproape de atat
+                   # (era 0,15: la 10 analize/s, o singura analiza ratata lasa un gol de 0,2 s)
 CACHE_DT = 0.25    # s: nu recalcula (cam, fid) mai des
 TAIL = 0.3         # s: media scorurilor din coada ferestrei
 

@@ -31,7 +31,9 @@ ASD = 224           # latura tăieturii gri pentru modelul de vorbit (TalkNet / 
 MAX_FACES = 6     # cadrul larg: toți oamenii din platou
 WORK = 1280       # lățimea pe care lucrăm: lumina pe 1080p costa 28 ms, YuNet 20 ms (la 960 se pierd fețe în larg)
 MATCH = 0.15      # cât se poate muta o față între două cadre analizate (fracție din cadru)
-KEEP = 1.5        # secunde cât își păstrează o față ID-ul după ce n-a mai fost găsită (ratări scurte)
+KEEP = 2.5        # secunde cât își păstrează o față ID-ul după ce n-a mai fost găsită (ratări scurte; era 1,5:
+                  # în sală, fețele mici primeau ~9 ID-uri pe minut și Light-ASD o lua mereu de la zero)
+BOX_TO_FACE = 0.79  # măsurat: înălțimea casetei YuNet -> „size” din repere (frunte-bărbie), pentru fețele fără repere
 DETECT = 0.25     # pragurile MediaPipe (implicit 0.5): pe lumină slabă/colorată fața scăpa des
 STILL, BUSY = 3, 15  # diferența medie între cadre (0..255): zgomot de cameră / mișcare multă
 
@@ -69,6 +71,7 @@ Point = namedtuple("Point", "x y")
 _tracks = {}    # cam -> {id: (x, y, ultima dată văzută)}
 _ids = itertools.count(1)
 _previous = {}  # cam -> cadrul anterior, mic și gri
+_last = {}      # cam -> {id: ultimele trăsături cu repere}, pentru fețele la care reperele ratează
 
 
 def openness(landmarks, shapes):
@@ -280,6 +283,10 @@ def features(cam, jpeg, stamp=None):
             found = landmark_crop(corrected, box)
             if found:
                 faces.append(face_features(*found) | {"box": box, "crop": asd_crop(gray, box)})
+            else:  # YuNet a văzut fața, reperele nu: o păstrăm (ID + tăietura pentru Light-ASD), vezi _fill
+                x, y, bw, bh = box
+                faces.append({"x": (x + bw / 2) / w, "y": (y + bh / 2) / h, "size": bh / h * BOX_TO_FACE,
+                              "box": box, "crop": asd_crop(gray, box), "_box_only": True})
     else:
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB))
         result = _landmarker.detect(image)
@@ -290,7 +297,29 @@ def features(cam, jpeg, stamp=None):
             faces.append(face_features(marks, {b.category_name: b.score for b in shapes}, matrix)
                          | {"box": box, "crop": asd_crop(gray, box)})
     track(cam, faces, stamp)
+    faces = _fill(cam, faces)
     return {"faces": faces, "scene": scene(cam, pixels)}
+
+
+def _fill(cam, faces):
+    """Fețele fără repere (FaceLandmarker a ratat pe tăietură, ~1/3 din fețele mici) iau trăsăturile ultimei
+    analize reușite a aceluiași om (același ID), ca istoricul și Light-ASD să nu se rupă. Fără nicio analiză
+    reușită încă, fața nu are ce trăsături să dea și o lăsăm deoparte."""
+    last = _last.setdefault(cam, {})
+    out = []
+    for f in faces:
+        if f.pop("_box_only", False):
+            prev = last.get(f["id"])
+            if prev is None:
+                continue
+            f = prev | {k: f[k] for k in ("id", "x", "y", "box", "crop")} | {"stale": True}
+        else:
+            last[f["id"]] = {k: v for k, v in f.items() if k not in ("crop", "box")}
+        out.append(f)
+    alive = _tracks.get(cam, {})
+    for fid in [fid for fid in last if fid not in alive]:
+        del last[fid]
+    return out
 
 
 # --- calea veche: un singur număr pe cameră, până când serverul folosește features + scene ---
@@ -333,6 +362,22 @@ if __name__ == "__main__":
     track(8, [], t0 + 1.2)
     track(8, [z := {"x": 0.51, "y": 0.5}], t0 + 1.0 + KEEP + 0.1)
     assert x["id"] == y["id"] != z["id"]
+    # reperele ratează la o analiză din trei (fețe mici): fața rămâne, cu același ID și trăsăturile de dinainte
+    full = lambda t: {"x": 0.3, "y": 0.5, "size": 0.15, "open": 0.2 + t, "smile": 0.1, "box": (0, 0, 1, 1), "crop": 1}
+    boxed = lambda: {"x": 0.31, "y": 0.5, "size": 0.15, "box": (0, 0, 1, 1), "crop": 2, "_box_only": True}
+    seen = []
+    for k in range(30):
+        t = t0 + 10 + k * 0.1
+        fs = [boxed() if k % 3 == 2 else full(k / 100)]
+        track(9, fs, t)
+        seen += _fill(9, fs)
+    assert len(seen) == 30 and len({f["id"] for f in seen}) == 1, seen
+    stale = [f for f in seen if f.get("stale")]
+    assert len(stale) == 10 and all(f["crop"] == 2 and "open" in f for f in stale), stale
+    # fără nicio analiză reușită încă, fața fără repere nu are trăsături: rămâne deoparte
+    fs = [boxed()]
+    track(10, fs, t0)
+    assert _fill(10, fs) == []
     if len(sys.argv) > 1:
         photo = Path(sys.argv[1]).read_bytes()
         start = time.perf_counter()
