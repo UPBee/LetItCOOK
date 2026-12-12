@@ -204,10 +204,11 @@ def convert(source, target, fmt):
 
 
 class Recorder:
-    def __init__(self, sources, audio_sources=None):
+    def __init__(self, sources, audio_sources=None, boring_source=None):
         """sources() -> video; audio_sources(start, end) -> PCM chunk-uri pe cameră."""
         self.sources = sources
         self.audio_sources = audio_sources
+        self.boring_source = boring_source  # boring(now) -> [(început, sfârșit)] în ceasul monotonic
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
@@ -309,6 +310,7 @@ class Recorder:
             self.error = repr(e)
             print("înregistrare:", self.error)
         finally:
+            stopped = time.monotonic()
             for out in writers.values():
                 out.release()
 
@@ -339,10 +341,16 @@ class Recorder:
             save("timeline.edl", nle.edl(title, cuts, total, FPS))
             save("timeline.xml", nle.premiere_xml(self.folder, title + " live", cuts, log, FPS, SIZE, "audio_program.wav"))
             final = refine(log, FPS)  # rafinarea: aceleași reguli, dar cu tot filmul în față
-            marks = nle.markers(final, log, FPS)
+            boring = []
+            if self.boring_source:  # în cadre, doar partea din timpul înregistrării
+                for a, b in self.boring_source(stopped):
+                    a, b = max(0, round((a - self.started_at) * FPS)), min(total, round((b - self.started_at) * FPS))
+                    if b - a >= FPS:
+                        boring.append((a, b))
+            marks = nle.markers(final, log, FPS, boring)
             if audio_tracks:  # înaintea XML-ului, ca să-l poată pune pe pistă
                 _write_wav(self.folder / "audio_final.wav", _program_audio(audio_tracks, final, total))
-            save("final.xml", nle.premiere_xml(self.folder, title + " final", final, log, FPS, SIZE, "audio_final.wav"))
+            save("final.xml", nle.premiere_xml(self.folder, title + " final", final, log, FPS, SIZE, "audio_final.wav", boring))
             save("markers.csv", nle.markers_csv(marks, FPS))
             save("markers_resolve.edl", nle.resolve_markers(title, marks, FPS))
             save("CITESTE.txt", nle.GUIDE)

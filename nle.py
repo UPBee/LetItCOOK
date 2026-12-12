@@ -20,13 +20,21 @@ MIN_ZONE = 0.7      # secunde; sub atât e doar o tresărire
 LONG_SHOT = 12.0
 SHORT_SHOT = 2.5
 LABELS = ["Iris", "Caribbean", "Lavender", "Cerulean", "Forest", "Rose", "Mango", "Violet"]
-RESOLVE_COLORS = {"cut": "Blue", "both": "Yellow", "missed": "Red", "long": "Green", "short": "Purple", "join": "Cyan"}
+RESOLVE_COLORS = {"cut": "Blue", "both": "Yellow", "missed": "Red", "long": "Green", "short": "Purple", "join": "Cyan",
+                  "boring": "Pink"}
+BORING_LABEL = "Yellow"
 
 
 def segments(cuts, total):
     """[(start, end, camera)] în cadre."""
     ends = [start for start, _ in cuts[1:]] + [total]
     return [(start, end, cam) for (start, cam), end in zip(cuts, ends)]
+
+
+def pieces(start, end, boring):
+    """Bucata [start, end) tăiată la marginile zonelor plictisitoare: [(a, b, e_plictisitoare)]."""
+    edges = sorted({start, end} | {e for zone in boring for e in zone if start < e < end})
+    return [(a, b, any(x <= a and b <= y for x, y in boring)) for a, b in zip(edges, edges[1:])]
 
 
 def timecode(frame, fps):
@@ -59,7 +67,7 @@ def unused_moments(cuts, log, fps):
     return zones
 
 
-def markers(cuts, log, fps):
+def markers(cuts, log, fps, boring=()):
     """[{kind, name, comment, start, end}] sortate în timp."""
     total, found = len(log), []
 
@@ -86,6 +94,9 @@ def markers(cuts, log, fps):
             add("both", start, end, f"Doi deodată: și CAM {cam}", "Alternativa e pe pista de sus, dezactivată.")
         else:
             add("missed", start, end, f"Moment nefolosit: CAM {cam}", "Alternativa e pe pista de sus, dezactivată.")
+    for start, end in boring:
+        add("boring", start, end, f"PLICTISITOR ({(end - start) / fps:.0f} s)",
+            "Fără vorbă, reacție sau mișcare. Toate pistele sunt tăiate aici: Label > Select Label Group, apoi Ripple Delete.")
     cameras = sorted({c for scores, _, _ in log for c in scores})
     for cam in cameras:
         first = next(i for i, (scores, _, _) in enumerate(log) if cam in scores)
@@ -110,7 +121,7 @@ def alternative_clips(cuts, log, fps):
     return clips
 
 
-def audio_xml(folder, mix, cameras, total, fps, rate):
+def audio_xml(folder, mix, cameras, total, fps, rate, boring=()):
     """Pistele de sunet: întâi mixul montajului (pornit), apoi câte una pe cameră (oprite, ca să nu facă ecou)."""
     wanted = [("audio-mix", mix, "SUNET MONTAJ", True)]
     wanted += [(f"audio-{cam}", f"audio_cam{cam}.wav", f"SUNET CAM {cam}", False) for cam in cameras]
@@ -121,20 +132,24 @@ def audio_xml(folder, mix, cameras, total, fps, rate):
             continue
         url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
         on = "TRUE" if enabled else "FALSE"
-        tracks.append(
-            f'<track MZ.TrackName="{label}"><clipitem id="clip-{key}"><masterclipid>master-{key}</masterclipid>'
-            f"<name>{label}</name><enabled>{on}</enabled><duration>{total}</duration>{rate}"
-            f"<start>0</start><end>{total}</end><in>0</in><out>{total}</out>"
-            f'<file id="file-{key}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
-            f"<duration>{total}</duration><media><audio>{look}<channelcount>1</channelcount></audio></media></file>"
-            "<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack></clipitem>"
-            f"<enabled>{on}</enabled><locked>FALSE</locked></track>")
+        source = (f'<file id="file-{key}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
+                  f"<duration>{total}</duration><media><audio>{look}<channelcount>1</channelcount></audio></media></file>")
+        clips = []
+        for i, (start, end, dull) in enumerate(pieces(0, total, boring)):
+            tag = f"<labels><label2>{BORING_LABEL}</label2></labels>" if dull else ""
+            clips.append(
+                f'<clipitem id="clip-{key}-{i}"><masterclipid>master-{key}</masterclipid>'
+                f"<name>{'PLICTISITOR ' if dull else ''}{label}</name><enabled>{on}</enabled><duration>{total}</duration>{rate}"
+                f"<start>{start}</start><end>{end}</end><in>{start}</in><out>{end}</out>"
+                + (source if i == 0 else f'<file id="file-{key}"/>')
+                + f"<sourcetrack><mediatype>audio</mediatype><trackindex>1</trackindex></sourcetrack>{tag}</clipitem>")
+        tracks.append(f'<track MZ.TrackName="{label}">{"".join(clips)}<enabled>{on}</enabled><locked>FALSE</locked></track>')
     if not tracks:
         return ""
     return f"<audio><numOutputChannels>2</numOutputChannels><format>{look}</format>{''.join(tracks)}</audio>"
 
 
-def premiere_xml(folder, title, cuts, log, fps, size, mix=None):
+def premiere_xml(folder, title, cuts, log, fps, size, mix=None, boring=()):
     total = len(log)
     width, height = size
     rate = f"<rate><timebase>{fps}</timebase><ntsc>FALSE</ntsc></rate>"
@@ -145,6 +160,10 @@ def premiere_xml(folder, title, cuts, log, fps, size, mix=None):
     defined, count = set(), 0
 
     def clip(cam, start, end, enabled=True):
+        """Unul sau mai multe clipuri: tăiat la zonele plictisitoare, ca să se poată șterge pe toate pistele."""
+        return "".join(part(cam, a, b, enabled, dull) for a, b, dull in pieces(start, end, boring))
+
+    def part(cam, start, end, enabled, dull):
         nonlocal count
         count += 1
         name = f"cam{cam}.mp4"
@@ -155,10 +174,10 @@ def premiere_xml(folder, title, cuts, log, fps, size, mix=None):
             url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
             source = (f'<file id="file-{cam}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
                       f"<duration>{total}</duration><media><video>{look}</video></media></file>")
-        return (f'<clipitem id="clip-{count}"><masterclipid>master-{cam}</masterclipid><name>CAM {cam}</name>'
+        return (f'<clipitem id="clip-{count}"><masterclipid>master-{cam}</masterclipid><name>{'PLICTISITOR ' if dull else ''}CAM {cam}</name>'
                 f"<enabled>{'TRUE' if enabled else 'FALSE'}</enabled><duration>{total}</duration>{rate}"
                 f"<start>{start}</start><end>{end}</end><in>{start}</in><out>{end}</out>{source}"
-                f"<labels><label2>{LABELS[cameras.index(cam) % len(LABELS)]}</label2></labels></clipitem>")
+                f"<labels><label2>{BORING_LABEL if dull else LABELS[cameras.index(cam) % len(LABELS)]}</label2></labels></clipitem>")
 
     def track(name, clips):
         return (f'<track MZ.TrackName="{name}">{"".join(clips)}'
@@ -170,12 +189,12 @@ def premiere_xml(folder, title, cuts, log, fps, size, mix=None):
     if alternatives:
         tracks.append(track("ALTERNATIVE", alternatives))
     marks = "".join(f"<marker><name>{escape(m['name'])}</name><comment>{escape(m['comment'])}</comment>"
-                    f"<in>{m['start']}</in><out>{m['end']}</out></marker>" for m in markers(cuts, log, fps))
+                    f"<in>{m['start']}</in><out>{m['end']}</out></marker>" for m in markers(cuts, log, fps, boring))
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE xmeml>\n<xmeml version="4">'
             f'<sequence id="sequence-1"><name>{escape(title)}</name><duration>{total}</duration>{rate}'
             f"<timecode>{rate}<string>00:00:00:00</string><frame>0</frame><displayformat>NDF</displayformat></timecode>"
             f"<media><video><format>{look}</format>{''.join(tracks)}</video>"
-            f"{audio_xml(folder, mix, cameras, total, fps, rate)}</media>{marks}</sequence></xmeml>\n")
+            f"{audio_xml(folder, mix, cameras, total, fps, rate, boring)}</media>{marks}</sequence></xmeml>\n")
 
 
 def edl(title, cuts, total, fps):
@@ -213,6 +232,9 @@ GUIDE = """CUM DESCHIDEȚI MONTAJUL ÎN PREMIERE PRO
 PISTE, de jos în sus: câte una pe cameră (material întreg), apoi MONTAJ, apoi ALTERNATIVE
 (clipuri dezactivate: clic dreapta > Enable ca să le folosiți).
 MARCAJE: fereastra Markers. Fiecare tăietură are zona de +/-1 s, plus zonele unde merită lucrat.
+
+MOMENTE PLICTISITOARE (galben, nume PLICTISITOR): sunt tăiate pe toate pistele, dar nu șterse.
+Ca să le scoateți: clic dreapta pe unul > Label > Select Label Group, apoi Shift+Delete (Ripple Delete).
 
 CUM CORECTAȚI
 - Tăietura e prea devreme sau prea târziu: unealta Rolling Edit (tasta N), trageți tăietura.
@@ -261,5 +283,11 @@ if __name__ == "__main__":
     audio = sound.getElementsByTagName("media")[0].getElementsByTagName("audio")[0]
     names = [t.getAttribute("MZ.TrackName") for t in audio.getElementsByTagName("track")]
     assert names == ["SUNET MONTAJ", "SUNET CAM 1"], names
+    assert pieces(0, 100, [(20, 40)]) == [(0, 20, False), (20, 40, True), (40, 100, False)]
+    cut = parseString(premiere_xml(folder, "t", cuts, log, fps, (1280, 720), mix="audio_final.wav", boring=[(5, 25)]))
+    for track in cut.getElementsByTagName("track"):                # fiecare pistă are tăieturile zonei
+        spans = [(int(value(i, "start")), int(value(i, "end"))) for i in track.getElementsByTagName("clipitem")]
+        assert all(b <= 5 or a >= 25 or (a >= 5 and b <= 25) for a, b in spans), spans
+    assert any(m["kind"] == "boring" for m in markers(cuts, log, fps, [(5, 25)]))
     assert "|C:ResolveColorBlue" in resolve_markers("t", markers(cuts, log, fps), fps)
     print("ok")
