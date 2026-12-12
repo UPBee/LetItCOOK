@@ -121,6 +121,13 @@ def alternative_clips(cuts, log, fps):
     return clips
 
 
+def file_url(path):
+    """Calea unui clip pentru Premiere/Resolve, ca pe Mac și pe Windows: file://localhost/C%3A/hs/cam1.mp4
+    (cu bare /, nu C%3A%5Chs%5C..., pe care Premiere nu-l găsește pe alt calculator decât dacă îl cauți de mână)."""
+    p = path.as_posix()
+    return "file://localhost" + quote(p if p.startswith("/") else "/" + p)
+
+
 def audio_xml(folder, mix, cameras, total, fps, rate, boring=()):
     """Pistele de sunet: întâi mixul montajului (pornit), apoi câte una pe cameră (oprite, ca să nu facă ecou)."""
     wanted = [("audio-mix", mix, "SUNET MONTAJ", True)]
@@ -130,7 +137,7 @@ def audio_xml(folder, mix, cameras, total, fps, rate, boring=()):
     for key, name, label, enabled in wanted:
         if not name or not (Path(folder) / name).exists():
             continue
-        url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
+        url = file_url((Path(folder) / name).resolve())
         on = "TRUE" if enabled else "FALSE"
         source = (f'<file id="file-{key}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
                   f"<duration>{total}</duration><media><audio>{look}<channelcount>1</channelcount></audio></media></file>")
@@ -171,7 +178,7 @@ def premiere_xml(folder, title, cuts, log, fps, size, mix=None, boring=()):
             source = f'<file id="file-{cam}"/>'
         else:  # prima apariție descrie fișierul, restul doar îl numesc
             defined.add(cam)
-            url = "file://localhost" + quote(str((Path(folder) / name).resolve()))
+            url = file_url((Path(folder) / name).resolve())
             source = (f'<file id="file-{cam}"><name>{name}</name><pathurl>{escape(url)}</pathurl>{rate}'
                       f"<duration>{total}</duration><media><video>{look}</video></media></file>")
         clip_name = f"{'PLICTISITOR ' if dull else ''}CAM {cam}"
@@ -251,7 +258,12 @@ Timelines > Import > Timeline Markers from EDL > markers_resolve.edl.
 
 
 if __name__ == "__main__":
+    from pathlib import PureWindowsPath
     from xml.dom.minidom import parseString
+
+    # căile clipurilor: pe Windows cu bare /, ca Premiere să le găsească și după ce copiezi folderul
+    assert file_url(PureWindowsPath(r"C:\hs\rec\cam1.mp4")) == "file://localhost/C%3A/hs/rec/cam1.mp4"
+    assert file_url(Path("/Users/x/a b/cam1.mp4")) == "file://localhost/Users/x/a%20b/cam1.mp4"
 
     fps = 10
     quiet, one, two = {1: 0.0, 2: 0.0}, {1: 0.9, 2: 0.0}, {1: 0.9, 2: 0.8}
