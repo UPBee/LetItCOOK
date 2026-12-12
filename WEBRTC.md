@@ -1,5 +1,7 @@
 # Trecerea la WebRTC: Victor + Claudiu
 
+> Codul e acum în `app/`: căile de mai jos sunt relative la `app/` (de ex. `server.py` = `app/server.py`).
+
 Scop: video fluid și mai clar, cu sunet, de la telefoane la Mac. Început 14:20, demo 20:00.
 
 WebRTC comprimă și el imaginea: **nu dă raw**. Pentru colorizare rămâne separat filmarea locală pe telefon.

@@ -27,7 +27,7 @@ except ImportError:  # fără numpy
 FPS = 30
 SIZE = (1920, 1080)  # master Full HD; camerele care nu pot 1080p sunt scalate în acest canvas
 AUDIO_RATE = 48000
-ROOT = Path(__file__).parent / "recordings"
+ROOT = Path(__file__).parent.parent / "recordings"  # în rădăcina repo-ului, ca înainte de mutarea în app/
 
 # format din adresă -> fișierul din folderul înregistrării
 FILES = {"mp4": "program.mp4", "mov": "program.mov", "webm": "program.webm", "gif": "program.gif",

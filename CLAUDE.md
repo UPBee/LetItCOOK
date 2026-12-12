@@ -2,6 +2,8 @@
 
 Planul și contractul dintre module sunt în `PLAN.md`.
 
+Tot codul e în `app/` (de ex. `app/server.py`, `app/ai/face.py`). Căile din tabelele din `PLAN.md` și `WEBRTC.md` sunt relative la `app/`. Pornire și teste: `PORNIRE.md`.
+
 - Lucrează pe branchul persoanei de la laptop (`victor`, `frantu`, `claudiu`), nu direct pe `main`. Dacă nu știi cine e, întreabă.
 - Modifică doar fișierele acelei persoane (tabelul din `PLAN.md`) și `status/<nume>.md`.
 - La început de sesiune: `git fetch`, `git merge origin/main`.

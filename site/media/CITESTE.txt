@@ -1,10 +1,3 @@
-Puneți aici cele două video-uri ale site-ului, cu exact numele astea:
-
-  idea.mp4  - video-ul cu ideea (prezentarea, ~2 min)
-  demo.mp4  - video-ul cu demo-ul live
-
-Format: MP4, H.264 + AAC, 1080p sau 720p. Sub 100 MB fiecare, ca să intre în git
-(altfel le urcați pe YouTube și ne spuneți linkul, schimbăm playerul).
-Până le puneți, site-ul arată în locul lor un afiș „video coming soon”.
-
-Capturi noi: puneți imaginea în site/assets/ și copiați un bloc <figure class="shot ..."> din index.html.
+Video-ul cu ideea e pe YouTube (Short): https://youtube.com/shorts/rZOfxIWYlhQ, pus în site și în README.
+Demo-ul: când e gata, urcați-l pe YouTube („Nelistat” sau public) și puneți linkul în site/index.html
+(blocul cu „COMING SOON”) și în README.md (imaginea site/assets/thumb-demo.jpg).

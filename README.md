@@ -6,7 +6,7 @@
 
 <p align="center">
 <a href="#-the-idea"><b>▶ The idea</b></a> &nbsp;·&nbsp;
-<a href="#-live-demo"><b>▶ Live demo</b></a> &nbsp;·&nbsp;
+<a href="#-live-demo"><b>🎬 Live demo (soon)</b></a> &nbsp;·&nbsp;
 <a href="https://clenci21.github.io/hackstage-hackathon/"><b>🌐 Website</b></a>
 </p>
 
@@ -38,7 +38,7 @@ PLEASE_GOD_FINAL.mp4      ???
 
 When the shoot wraps, the edit is already done.
 
-<p align="center"><a href="https://clenci21.github.io/hackstage-hackathon/#idea"><img src="site/assets/thumb-idea.jpg" width="80%" alt="Watch the idea"></a></p>
+<p align="center"><a href="https://youtube.com/shorts/rZOfxIWYlhQ"><img src="site/assets/thumb-idea.jpg" width="80%" alt="Watch the idea on YouTube"></a></p>
 
 ## ⚙️ How it works
 
@@ -83,7 +83,7 @@ The director doesn't just react. It looks a few seconds ahead, so the cut lands 
 
 Three angles on a table, people talking. PatriCut switched cameras on its own, then exported the cut and the Premiere project the moment we pressed stop.
 
-<p align="center"><a href="https://clenci21.github.io/hackstage-hackathon/#demo"><img src="site/assets/thumb-demo.jpg" width="80%" alt="Watch the live demo"></a></p>
+<p align="center"><img src="site/assets/thumb-demo.jpg" width="80%" alt="Live demo: coming soon"></p>
 
 <table>
 <tr>

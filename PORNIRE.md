@@ -1,14 +1,15 @@
 # Pornire și instalare
 
-Pentru echipă: cum pornim PatriCut pentru demo. Prezentarea proiectului e în `README.md`; planul și contractul API în `PLAN.md`.
+Pentru echipă: cum pornim PatriCut pentru demo. Tot codul e în `app/`; comenzile de mai jos se dau din rădăcina repo-ului. Prezentarea proiectului e în `README.md`; planul și contractul API în `PLAN.md`.
 
 ## Pornire
 
 1. Mac-ul și telefoanele pe același hotspot.
 2. Prima dată: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-   Pentru telefoane din rețele cu UDP blocat, instalați TURN o singură dată: `brew install coturn`, apoi porniți-l din rădăcina proiectului: `/opt/homebrew/opt/coturn/bin/turnserver -c turnserver.conf -n`.
-   În alt terminal porniți aplicația cu `TURN_URLS='turn:IP_MAC:3478?transport=udp,turn:IP_MAC:3478?transport=tcp' TURN_USERNAME='regizor' TURN_PASSWORD='regizor-turn' .venv314/bin/python server.py`.
-   Fără TURN: `.venv/bin/python server.py` (fără pachete, `python3 server.py` merge doar pe voce)
+   Pentru telefoane din rețele cu UDP blocat, instalați TURN o singură dată: `brew install coturn`, apoi porniți-l din rădăcina proiectului: `/opt/homebrew/opt/coturn/bin/turnserver -c app/turnserver.conf -n`.
+   În alt terminal porniți aplicația cu `TURN_URLS='turn:IP_MAC:3478?transport=udp,turn:IP_MAC:3478?transport=tcp' TURN_USERNAME='regizor' TURN_PASSWORD='regizor-turn' .venv314/bin/python app/server.py`.
+   Fără TURN: `.venv/bin/python app/server.py` (fără pachete, `python3 app/server.py` merge doar pe voce)
+   Teste: `.venv/bin/python app/test_server.py`. Unelte din `app/ai`, din folderul `app`: `cd app && ../.venv/bin/python -m ai.replay ../recordings/<folder>`.
 3. Pe Mac: `https://localhost:8443/`
 4. Pe fiecare telefon: adresa WebRTC „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”. WebRTC este obligatoriu pentru sunet; JPEG se deschide doar cu `?jpeg=1` și este fallback fără pistă audio.
 
@@ -31,7 +32,7 @@ Totul rulează pe laptop: telefoanele se conectează la el, modelul de vorbire (
    .venv\Scripts\python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
    .venv\Scripts\python -c "import onnxruntime as o; o.preload_dlls(); print(o.get_available_providers())"
    ```
-4. Pornire: `.venv\Scripts\python server.py`. În terminal trebuie să apară `[asd] Light-ASD pe NVIDIA GeForce RTX 5060` (la prima voce primită) și `[face] YuNet pe CUDA` (o dată pe fiecare proces de analiză).
+4. Pornire: `.venv\Scripts\python app\server.py`. În terminal trebuie să apară `[asd] Light-ASD pe NVIDIA GeForce RTX 5060` (la prima voce primită) și `[face] YuNet pe CUDA` (o dată pe fiecare proces de analiză).
 5. Firewall: la prima pornire Windows întreabă dacă Python poate primi conexiuni: bifați „Private networks” și „Allow”. Fără asta telefoanele nu se conectează (8443 TCP, plus UDP pentru WebRTC).
 6. Laptopul pe același hotspot / Wi-Fi cu telefoanele; adresa pentru telefoane o scrie serverul la pornire.
 

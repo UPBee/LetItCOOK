@@ -591,7 +591,7 @@ def lan_ip():
 
 
 def certificate():
-    cert, key = ROOT / "certs" / "cert.pem", ROOT / "certs" / "key.pem"
+    cert, key = ROOT.parent / "certs" / "cert.pem", ROOT.parent / "certs" / "key.pem"  # rădăcina repo-ului
     if not (cert.exists() and key.exists()):
         cert.parent.mkdir(exist_ok=True)
         if shutil.which("openssl"):

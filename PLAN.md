@@ -1,5 +1,7 @@
 # Plan: regizor automat cu camere de telefon
 
+> Codul e acum în `app/`: căile de mai jos sunt relative la `app/` (de ex. `server.py` = `app/server.py`).
+
 Telefoanele filmează, laptopul adună imaginile și comută singur pe camera cea mai interesantă.
 
 **Primul demo: azi la 20:00.** 3 telefoane (iPhone + Android), toate pe hotspot propriu.
