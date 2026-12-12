@@ -84,5 +84,12 @@ else:
     code = int(video.get(cv2.CAP_PROP_FOURCC))
     print("codec:", "".join(chr((code >> 8 * i) & 0xFF) for i in range(4)))
 
+# microfon mort: fața singură dă scor, ca regia să nu rămână blocată
+post("/frame?cam=7&level=0", b"sapte")
+server.faces[7] = 1.0
+assert next(c for c in cameras()["cameras"] if c["id"] == 7)["score"] == 0.6
+post("/frame?cam=7&level=0.02", b"sapte")
+assert next(c for c in cameras()["cameras"] if c["id"] == 7)["mic"] is True
+
 httpd.shutdown()
 print("ok")

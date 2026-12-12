@@ -49,6 +49,10 @@ conflicts = {}    # id -> momentul ultimului conflict
 delay = MIN_DELAY
 profile = "good"
 calm_since = 0.0  # de când ping-ul permite o calitate mai bună
+heard = {}        # id -> ultimul moment cu sunet (volum > 0)
+NO_MIC = 5        # secunde de volum 0 după care considerăm microfonul mort
+muted = set()     # camere despre care am avertizat deja
+silent_since = {} # id -> de când vine doar volum 0
 
 
 def frame_at(cam):
@@ -101,9 +105,12 @@ def tick(dt=0.0):
             face = faces.get(cam)
             # fără analiza feței contează doar vocea
             score = c["voice"] if face is None else c["voice"] * (0.3 + 0.7 * face)
+            mic = now - heard.get(cam, -NO_MIC) < NO_MIC
+            if not mic and face is not None:
+                score = 0.6 * face  # fără microfon, fața singură tot poate prelua
             if weak:
                 score = 0.0  # regia nu trece pe o cameră care sacadează
-            active.append({"rtt": round(c["rtt"]), "weak": weak, "id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,
+            active.append({"rtt": round(c["rtt"]), "weak": weak, "mic": mic, "id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,
                            "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
         adapt([c["rtt"] for c in active if not c["weak"]], now)
         scores = {c["id"]: c["score"] for c in active}
@@ -249,6 +256,12 @@ class Handler(BaseHTTPRequestHandler):
                     conflicts[cam] = now
                 senders[cam] = (ip, now)
                 voice = director.loudness(cam, level)
+                if level > 0:
+                    heard[cam] = now
+                    silent_since.pop(cam, None)
+                elif now - silent_since.setdefault(cam, now) >= NO_MIC and cam not in muted:
+                    muted.add(cam)
+                    print(f"ATENȚIE: camera {cam} nu trimite sunet. Redeschideți pagina și permiteți microfonul.")
                 old = cameras.get(cam)
                 frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
                 frames.append((now - rtt / 2000, body))  # momentul aproximativ al filmării
@@ -299,7 +312,12 @@ def main():
     print(f"Dashboard:  https://localhost:{PORT}/")
     for cam in (1, 2, 3):
         print(f"Telefon {cam}:  https://{ip}:{PORT}/camera?cam={cam}")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("Opresc…")
+    finally:
+        recorder.stop()  # o înregistrare în curs se salvează, nu se pierde
 
 
 if __name__ == "__main__":

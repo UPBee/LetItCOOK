@@ -47,7 +47,9 @@ class Recorder:
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
-        self.folder = None
+        # după o repornire, ultima înregistrare rămâne descărcabilă
+        previous = sorted(ROOT.glob("*.zip"))
+        self.folder = previous[-1].with_suffix("") if previous else None
         self.frames = 0
         self.error = None
 
