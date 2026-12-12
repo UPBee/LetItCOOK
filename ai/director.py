@@ -25,13 +25,13 @@ _smooth = {}   # cam -> voce netezită
 _heard = {}    # cam -> momentul ultimului nivel > 0
 
 
-def loudness(cam, level, t=None):
-    """level = RMS 0..1 de la telefon, primit la momentul t (implicit acum). Întoarce 0..1 peste fondul lui."""
+def loudness(cam, level):
+    """level = RMS 0..1 de la telefon. Întoarce 0..1 peste zgomotul de fond al lui."""
     old = _smooth.get(cam, 0.0)
     if level <= 0:  # microfon oprit sau încă nepornit: nu e "liniște", nu atinge fondul
         _smooth[cam] = old * 0.85
         return _smooth[cam]
-    _heard[cam] = time.monotonic() if t is None else t
+    _heard[cam] = time.monotonic()
     levels = _levels.setdefault(cam, deque(maxlen=FLOOR_FRAMES))
     levels.append(max(level, 1e-4))
     # fondul = cele mai liniștite 10% din ultimele secunde: se reface singur, oricum a pornit
@@ -41,12 +41,6 @@ def loudness(cam, level, t=None):
     _smooth[cam] = old + (raw - old) * (0.5 if raw > old else 0.15)
     # Audio-ul este păstrat pentru monitorizare/export, nu pentru alegerea camerei.
     return _smooth[cam]
-
-
-def reset():
-    """Uită tot (calibrare: redarea unei sesiuni de la zero)."""
-    for d in (_levels, _smooth, _heard):
-        d.clear()
 
 
 def combine(cam, voice, face):
