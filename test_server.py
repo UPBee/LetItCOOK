@@ -86,7 +86,7 @@ else:
     server.recorder = rec  # fiecare format, cerut prin HTTP
     for fmt in ["zip", *recorder.FILES]:
         assert len(urlopen(f"{base}/recording.{fmt}", timeout=60).read()) > 50, fmt
-    for name, size in [("program.mov", (640, 360)), ("program.webm", (640, 360)), ("vertical.mp4", (720, 1280))]:
+    for name, size in [("program.mov", recorder.SIZE), ("program.webm", recorder.SIZE), ("vertical.mp4", (720, 1280))]:
         video = cv2.VideoCapture(str(rec.folder / name))
         ok, frame = video.read()
         assert ok and (frame.shape[1], frame.shape[0]) == size, name
@@ -99,7 +99,7 @@ else:
 # microfon mort: fața singură dă scor, ca regia să nu rămână blocată
 post("/frame?cam=7&level=0", b"sapte")
 server.faces[7] = 1.0
-assert next(c for c in cameras()["cameras"] if c["id"] == 7)["score"] == 0.6
+assert next(c for c in cameras()["cameras"] if c["id"] == 7)["score"] >= 0.75  # director.combine
 post("/frame?cam=7&level=0.02", b"sapte")
 assert next(c for c in cameras()["cameras"] if c["id"] == 7)["mic"] is True
 

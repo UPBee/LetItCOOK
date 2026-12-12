@@ -110,7 +110,7 @@ def convert(source, target, fmt):
                 break
             if i % 2 == 0:
                 images.append(Image.fromarray(cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2RGB)))
-        images[0].save(partial, save_all=True, append_images=images[1:], duration=200, loop=0)
+        images[0].save(partial, save_all=True, append_images=images[1:], duration=round(2000 / FPS), loop=0)
     else:
         size = VERTICAL if fmt == "vertical.mp4" else SIZE
         if fmt == "webm":
