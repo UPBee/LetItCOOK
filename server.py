@@ -88,7 +88,9 @@ senders = {}      # id -> (ip, moment), ca să prindem două telefoane pe acela�
 conflicts = {}    # id -> momentul ultimului conflict
 delay = LAG or MIN_DELAY  # cu buffer: fix, ca imaginea să se potrivească cu decizia regizorului
 FRAME_KEEP = int((max(LAG, MAX_DELAY) + 1.5) * 30)  # cadre păstrate pe cameră (30 fps)
-history = deque(maxlen=int((LAG + 3) / 0.1))  # (moment, scoruri, fețe, larg) la fiecare tick
+history = deque(maxlen=int((LAG + 3) / 0.1))
+BRAIN_SECONDS = 30
+brain = deque(maxlen=int(BRAIN_SECONDS / 0.1))  # (moment, scoruri, voce pe cameră, camera din emisie) pentru /regie  # (moment, scoruri, fețe, larg) la fiecare tick
 profile = "good"
 calm_since = 0.0  # de când ping-ul permite o calitate mai bună
 heard = {}        # id -> ultimul moment cu sunet (volum > 0)
@@ -275,8 +277,61 @@ def tick(dt=0.0):
         for c in active:
             c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
         history.append((now, scores, {c["id"]: c["face"] for c in active}, wide_now))
+        brain.append((now, scores, {c["id"]: c["voice"] if c["mic"] else None for c in active}, live))
         snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
                     "wide": wide_now, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
+
+
+def regie():
+    """Pentru pagina /regie: ce vede regizorul acum, ce e în emisie, ce plănuiește și de ce."""
+    now = time.monotonic()
+    with lock:  # editor se schimbă în tick, tot sub lock
+        shot, rows, lag = snapshot, list(brain), delay
+        plan = list(getattr(editor, "plan", None) or []) if shot.get("mode") == "auto" else []
+        reason = nxt = None
+        if plan or getattr(editor, "committed", None):
+            if editor.committed:
+                t, cam, d = editor.committed
+                reason = editor.why(cam, t, d)
+            nxt = editor.upcoming()
+    out = {"lag": round(lag, 2), "mode": shot.get("mode"), "live": shot.get("live"), "wide": shot.get("wide"),
+           "window": BRAIN_SECONDS, "rules": {}, "reason": None, "next": None, "cams": [], "plan": []}
+    try:
+        import ai.edit as edit_rules
+        out["rules"] = {"talking": edit_rules.TALKING, "active": edit_rules.ACTIVE, "quiet": edit_rules.QUIET,
+                        "min_shot": edit_rules.MIN_SHOT, "max_shot": edit_rules.MAX_SHOT}
+    except ImportError:
+        pass
+    if scene:
+        out["rules"]["voice"] = scene.VOICE_ON
+    # fețele văzute acum (ultima jumătate de secundă), cu probabilitatea că vorbesc
+    faces_by_cam = {}
+    if scene:
+        with scene._lock:
+            for (cam, fid), e in scene._faces.items():
+                t, f = e["hist"][-1]
+                if now - t < 0.6:
+                    faces_by_cam.setdefault(cam, []).append(
+                        {"id": fid, "x": round(f["x"], 3), "y": round(f["y"], 3), "size": round(f["size"], 3),
+                         "p": round(e["p"], 2), "speaking": bool(e["state"])})
+    for c in shot.get("cameras", []):
+        out["cams"].append({"id": c["id"], "score": round(c["score"] or 0.0, 3),
+                            "voice": None if not c["mic"] else round(c["voice"] or 0.0, 3), "weak": c["weak"],
+                            "faces": faces_by_cam.get(c["id"], [])})
+    # banda de timp: momente față de acum (negative); camera din emisie la momentul t = live de la t + lag
+    out["t"] = [round(t - now, 2) for t, *_ in rows[::2]]
+    cams = sorted({c for _, scores, _, _ in rows for c in scores})
+    out["scores"] = {c: [round(scores.get(c) or 0.0, 3) for _, scores, _, _ in rows[::2]] for c in cams}
+    out["voice"] = {c: [v.get(c) for _, _, v, _ in rows[::2]] for c in cams}
+    out["aired"] = [[round(t - lag - now, 2), cam] for t, _, _, cam in rows[::2]]
+    if shot.get("mode") == "auto":
+        out["plan"] = [[round(t - now, 2), cam] for t, cam, _ in plan[::2]]
+        out["reason"] = reason
+        if nxt:
+            out["next"] = {"in": round(nxt[0] - (now - lag), 1), "cam": nxt[1], **nxt[2]}
+    elif shot.get("mode") == "manual":
+        out["reason"] = {"rule": "manual", "text": f"ai ales tu CAM {shot.get('live')} (MANUAL)"}
+    return out
 
 
 def direct():
@@ -397,7 +452,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlparse(self.path).path
         pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html",
-                 "/camera-rtc": "camera_rtc.html", "/pitch": "pitch.html"}
+                 "/camera-rtc": "camera_rtc.html", "/pitch": "pitch.html",
+                 "/regie": "regie.html"}
         if path == "/patricut-logo.png":
             return self.reply((ROOT / "web" / "assets" / "patricut-logo.png").read_bytes(), "image/png")
         if path.startswith("/assets/"):
@@ -448,6 +504,8 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as e:
                 return self.reply({"error": f"conversia a eșuat: {e}"}, status=500)
             return self.download(file, mimetypes.guess_type(path)[0] or "application/octet-stream")
+        if path == "/brain":
+            return self.reply(regie())
         if path == "/cameras":
             return self.reply(snapshot)
         if path == "/live.jpg" or path.startswith("/frame/") and path.endswith(".jpg"):

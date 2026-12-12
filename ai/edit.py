@@ -124,6 +124,7 @@ class Editor:
         self.committed = None    # (t, cameră, durată în pași) ultima decizie fixată
         self.t0 = None
         self.current = None
+        self.plan = []           # [(t, cameră, durată în pași)] ce plănuiește pentru LAG secundele care urmează
 
     def step(self, scores, faces, wide, now):
         if not scores:
@@ -149,14 +150,76 @@ class Editor:
             steps.append((t, sample, todo[j][1]))
         start = (self.committed[1], self.committed[2]) if self.committed else None
         path = viterbi(steps, cams, wide, start, self.t0)
+        self.wide = wide
+        self.plan = []
         for (t, _, _), (cam, d) in zip(steps, path):
             if t <= now - self.lag:
                 self.committed = (t, cam, d)
+            else:
+                self.plan.append((t, cam, d))
         if self.committed:
             self.current = self.committed[1]
         elif self.current not in scores:
             self.current = max(scores, key=lambda c: scores[c] or 0.0)  # primele LAG secunde: cel mai bun acum
         return self.current
+
+    # --- explicații pentru pagina /regie: același calcul, spus în cuvinte ---
+
+    def _sample(self, t):
+        """Scorurile cele mai apropiate de momentul t (dinainte)."""
+        best = None
+        for when, sample in self.samples:
+            if when > t:
+                break
+            best = sample
+        return best or ({}, 0, 0)
+
+    def _quiet(self, t):
+        """De câte secunde nu e nimic activ pe prim-planuri, la momentul t."""
+        last = None
+        for when, (scores, _, _) in self.samples:
+            if when > t:
+                break
+            if max([v or 0.0 for c, v in scores.items() if c != getattr(self, "wide", None)] or [0.0]) >= ACTIVE:
+                last = when
+        start = self.samples[0][0] if self.samples else t
+        return t - (last if last is not None else start)
+
+    def why(self, cam, t, steps_on):
+        """De ce e `cam` aleasă la momentul t, după `steps_on` pași pe ea: {"rule": cheie, "text": propoziție}."""
+        wide = getattr(self, "wide", None)
+        scores, _, _ = self._sample(t)
+        ahead, talking, laughing = self._sample(t + SHIFT)
+        on = steps_on * DT
+        if cam == wide:
+            if talking >= 2:
+                return {"rule": "doi", "text": "vorbesc doi deodată, se văd amândoi pe cadrul larg"}
+            if laughing >= 2:
+                return {"rule": "rad", "text": "râd mai mulți, cadrul larg prinde reacția"}
+            if self.t0 is not None and t - self.t0 < OPENING:
+                return {"rule": "inceput", "text": "începutul: întâi toată lumea, pe cadrul larg"}
+            quiet = self._quiet(t)
+            if quiet >= 1.0:
+                return {"rule": "liniste", "text": f"nu vorbește nimeni de {quiet:.0f} s, cadrul larg"}
+            return {"rule": "liniste", "text": "nimeni nu vorbește clar, cadrul larg"}
+        now_v, ahead_v = scores.get(cam) or 0.0, ahead.get(cam) or 0.0
+        if on > MAX_SHOT:
+            return {"rule": "lung", "text": f"CAM {cam} e de {on:.0f} s pe ecran, caută o schimbare"}
+        if now_v >= TALKING:
+            return {"rule": "vorbeste", "text": f"pe CAM {cam} vorbește cineva (scor {now_v:.2f})"}
+        if ahead_v >= TALKING:
+            return {"rule": "incepe", "text": f"pe CAM {cam} începe să vorbească: taie puțin înainte"}
+        if on < MIN_SHOT:
+            return {"rule": "minim", "text": f"rămâne pe CAM {cam}: un cadru ține cel puțin {MIN_SHOT:.0f} s"}
+        return {"rule": "activ", "text": f"CAM {cam} e cea mai activă acum (scor {max(now_v, ahead_v):.2f})"}
+
+    def upcoming(self):
+        """Prima schimbare plănuită după cadrul din emisie: (moment, cameră, motiv) sau None."""
+        current = self.committed[1] if self.committed else self.current
+        for t, cam, d in self.plan:
+            if cam != current:
+                return t, cam, self.why(cam, t, int(round(MIN_SHOT / DT)))  # motivul schimbării, nu „cadru minim”
+        return None
 
 
 def refine(log, fps):
