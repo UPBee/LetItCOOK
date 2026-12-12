@@ -26,7 +26,7 @@ telefoane ── HTTPS: cadre JPEG + volum ──> Mac (server Python) ──> d
 - Toate camerele sunt redate cu aceeași întârziere (0,3–1 s), aleasă după cel mai mare ping.
 - Toate telefoanele primesc aceeași calitate (`good` / `medium` / `low`), după cel mai slab.
 - O cameră cu peste 1,2 s întârziere e `weak`: nu mai e aleasă automat și nu le trage în jos pe celelalte.
-- `/cameras` are în plus `delay_ms`, `profile`, iar fiecare cameră `rtt` și `weak`.
+- `/cameras` are în plus `delay_ms`, `profile`, iar fiecare cameră `rtt`, `weak` și `mic` (false = nu vine sunet; atunci contează doar fața).
 
 ## Cine ce face
 

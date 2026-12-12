@@ -29,7 +29,7 @@ function show(s) {
   $('downloads').hidden = !s.download;
   $('status').textContent = s.error ? 'Eroare: ' + s.error
     : s.recording ? `Înregistrează… ${s.seconds} s`
-    : s.download ? `Gata: ${s.seconds} s` : 'Nimic înregistrat încă';
+    : s.download ? (s.seconds ? `Gata: ${s.seconds} s` : 'Ultima înregistrare e gata de descărcat') : 'Nimic înregistrat încă';
 }
 
 async function call(url, method) {
