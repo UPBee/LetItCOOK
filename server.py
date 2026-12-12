@@ -258,6 +258,18 @@ class Handler(BaseHTTPRequestHandler):
                  "/camera-rtc": "camera_rtc.html"}
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
+        if path == "/rtc-config":
+            # Configurația ajunge la telefon fără să hardcodăm IP-ul laptopului în HTML.
+            # TURN_URLS poate conține mai multe URL-uri separate prin virgulă (UDP/TCP).
+            turn_urls = [u.strip() for u in os.environ.get("TURN_URLS", os.environ.get("TURN_URL", "")).split(",") if u.strip()]
+            ice_servers = []
+            if turn_urls:
+                ice_servers.append({
+                    "urls": turn_urls,
+                    "username": os.environ.get("TURN_USERNAME", "regizor"),
+                    "credential": os.environ.get("TURN_PASSWORD", "regizor-turn"),
+                })
+            return self.reply({"iceServers": ice_servers})
         if path == "/join":  # linkul unic pentru telefoane; ?wide=1 pentru cadrul larg
             global wide
             query = parse_qs(urlparse(self.path).query)

@@ -3,17 +3,30 @@
 Test: .venv/bin/python test_rtc.py
 """
 import asyncio
+import os
 import threading
 import time
 
 import cv2  # vine cu mediapipe (requirements.txt)
 import numpy as np
-from aiortc import RTCPeerConnection, RTCSessionDescription
+from aiortc import RTCPeerConnection, RTCConfiguration, RTCIceServer, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError
 
 FPS = 30          # video fluid; ai.face poate sări cadre separat dacă rămâne în urmă
 JPEG_QUALITY = 88 # WebRTC -> JPEG pentru dashboard, AI și recorder HD
 OFFER_TIMEOUT = 15
+
+
+def _ice_configuration():
+    """Use TURN when configured; an empty config still works on a local LAN."""
+    urls = [u.strip() for u in os.environ.get("TURN_URLS", os.environ.get("TURN_URL", "")).split(",") if u.strip()]
+    if not urls:
+        return RTCConfiguration()
+    return RTCConfiguration(iceServers=[RTCIceServer(
+        urls=urls,
+        username=os.environ.get("TURN_USERNAME", "regizor"),
+        credential=os.environ.get("TURN_PASSWORD", "regizor-turn"),
+    )])
 
 _loop = None
 _on_frame = None
@@ -47,7 +60,7 @@ async def _offer(cam, sdp, type):
     old = _peers.pop(cam, None)
     if old:
         await old.close()  # telefonul s-a reconectat
-    pc = _peers[cam] = RTCPeerConnection()
+    pc = _peers[cam] = RTCPeerConnection(configuration=_ice_configuration())
     _audio[cam] = [0.0, 0]
 
     @pc.on("datachannel")
