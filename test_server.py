@@ -78,7 +78,18 @@ else:
     done = rec.stop()
     assert done["download"] and not done["error"], done
     names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
-    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "program.mp4", "timeline.xml"]
+    assert sorted(n.split("/")[1] for n in names) == ["cam1.mp4", "cuts.csv", "program.mp4", "timeline.edl", "timeline.xml"]
+    assert "1,1,0.0," in (rec.folder / "cuts.csv").read_text()
+    assert "00:00:00:00" in (rec.folder / "timeline.edl").read_text()
+
+    server.recorder = rec  # fiecare format, cerut prin HTTP
+    for fmt in ["zip", *recorder.FILES]:
+        assert len(urlopen(f"{base}/recording.{fmt}", timeout=60).read()) > 50, fmt
+    for name, size in [("program.mov", (640, 360)), ("program.webm", (640, 360)), ("vertical.mp4", (720, 1280))]:
+        video = cv2.VideoCapture(str(rec.folder / name))
+        ok, frame = video.read()
+        assert ok and (frame.shape[1], frame.shape[0]) == size, name
+    print("formate: ok")
     video = cv2.VideoCapture(str(rec.folder / "program.mp4"))
     assert video.get(cv2.CAP_PROP_FRAME_COUNT) >= 10 and video.read()[0]
     code = int(video.get(cv2.CAP_PROP_FOURCC))

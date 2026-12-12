@@ -48,7 +48,7 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 | `GET /live.jpg` | cadrul camerei live (pentru proiector) |
 | `POST /record?action=start` / `stop` | pornește / oprește înregistrarea (fără sunet) |
 | `GET /record` | `{"recording": false, "seconds": 12.3, "download": "/recording.zip", "error": null}` |
-| `GET /recording.zip` / `/recording.mp4` | pachet pentru Premiere / doar montajul |
+| `GET /recording.<format>` | `zip`, `mp4`, `mov`, `webm`, `gif`, `vertical.mp4`, `edl`, `csv` |
 | `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
 | `POST /command?cam=1&action=flip` | camera față / spate |
 
