@@ -7,6 +7,7 @@
   timeline.edl, cuts.csv  tăieturile pentru DaVinci/Avid și ca tabel
 La cerere, din program.mp4: mov, webm, gif și vertical 9:16.
 """
+import json
 import threading
 import time
 import zipfile
@@ -14,13 +15,17 @@ from datetime import datetime
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from montage import refine
+
 FPS = 10
 SIZE = (640, 360)
 ROOT = Path(__file__).parent / "recordings"
 
 # format din adresă -> fișierul din folderul înregistrării
 FILES = {"mp4": "program.mp4", "mov": "program.mov", "webm": "program.webm", "gif": "program.gif",
-         "vertical.mp4": "vertical.mp4", "edl": "timeline.edl", "csv": "cuts.csv"}
+         "vertical.mp4": "vertical.mp4", "edl": "timeline.edl", "csv": "cuts.csv",
+         "final.mp4": "final.mp4", "final.xml": "final.xml"}
+MADE_AT_STOP = ("mp4", "edl", "csv", "final.mp4", "final.xml")
 VERTICAL = (720, 1280)  # TikTok / Reels
 GIF_SECONDS = 10
 
@@ -65,6 +70,32 @@ def frames_of(path):
         video.release()
 
 
+def open_writer(path, size):
+    import cv2
+
+    for codec in ("avc1", "mp4v"):  # H.264 dacă se poate (pe Linux, OpenCV nu îl are)
+        out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*codec), FPS, size)
+        if out.isOpened():
+            return out
+    raise RuntimeError("nu pot scrie " + Path(path).name)
+
+
+def render(folder, cuts, total):
+    """Montajul rafinat, din fișierele camerelor (toate pornesc în același moment)."""
+    readers = {cam: frames_of(folder / f"cam{cam}.mp4") for cam in {cam for _, cam in cuts}}
+    out = open_writer(folder / "final.mp4", SIZE)
+    starts, live, last = dict(cuts), None, None
+    for i in range(total):
+        live = starts.get(i, live)
+        for cam, reader in readers.items():
+            frame = next(reader, None)
+            if cam == live and frame is not None:
+                last = frame
+        if last is not None:
+            out.write(last)
+    out.release()
+
+
 def convert(source, target, fmt):
     """Face din program.mp4 formatul cerut. Scrie întâi alături, ca să nu rămână fișiere pe jumătate."""
     import cv2
@@ -81,11 +112,13 @@ def convert(source, target, fmt):
                 images.append(Image.fromarray(cv2.cvtColor(cv2.resize(frame, (320, 180)), cv2.COLOR_BGR2RGB)))
         images[0].save(partial, save_all=True, append_images=images[1:], duration=200, loop=0)
     else:
-        codec = {"mov": "avc1", "webm": "VP80", "vertical.mp4": "avc1"}[fmt]
         size = VERTICAL if fmt == "vertical.mp4" else SIZE
-        out = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*codec), FPS, size)
-        if not out.isOpened():
-            raise RuntimeError(f"nu pot scrie {fmt}")
+        if fmt == "webm":
+            out = cv2.VideoWriter(str(partial), cv2.VideoWriter_fourcc(*"VP80"), FPS, size)
+            if not out.isOpened():
+                raise RuntimeError("nu pot scrie webm")
+        else:
+            out = open_writer(partial, size)
         for frame in frames_of(source):
             if fmt == "vertical.mp4":  # decupăm mijlocul 9:16
                 height, width = frame.shape[:2]
@@ -122,7 +155,7 @@ def timeline_xml(folder, cuts, total):
 
 class Recorder:
     def __init__(self, sources):
-        """sources() -> (camera_live, {camera: jpeg})"""
+        """sources() -> (camera_live, {camera: jpeg}, (scoruri, fețe, camera_largă))"""
         self.sources = sources
         self.lock = threading.Lock()
         self.stopping = threading.Event()
@@ -142,7 +175,7 @@ class Recorder:
                 archive = self.folder.with_suffix(".zip")
                 return archive if archive.exists() else None
             target, source = self.folder / FILES[fmt], self.folder / FILES["mp4"]
-            if not target.exists() and fmt not in ("mp4", "edl", "csv") and source.exists():
+            if not target.exists() and fmt not in MADE_AT_STOP and source.exists():
                 convert(source, target, fmt)
             return target if target.exists() else None
 
@@ -176,15 +209,10 @@ class Recorder:
         import numpy as np
 
         black = np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
-        writers, last, cuts = {}, {}, []
+        writers, last, cuts, log = {}, {}, [], []
 
         def writer(name):
-            path = str(self.folder / name)
-            for codec in ("avc1", "mp4v"):  # H.264 dacă se poate
-                out = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*codec), FPS, SIZE)
-                if out.isOpened():
-                    return out
-            raise RuntimeError("nu pot scrie MP4")
+            return open_writer(self.folder / name, SIZE)
 
         def fit(jpeg):
             """Încadrează imaginea (și cea verticală) în SIZE, cu benzi negre."""
@@ -204,7 +232,7 @@ class Recorder:
             writers["program"] = writer("program.mp4")
             started = time.monotonic()
             while not self.stopping.is_set():
-                live, jpegs = self.sources()
+                live, jpegs, (scores, faces, wide) = self.sources()
                 for cam, jpeg in jpegs.items():
                     frame = fit(jpeg)
                     if frame is None:
@@ -221,6 +249,7 @@ class Recorder:
                         cuts.append((self.frames, live))
                     for cam, out in writers.items():
                         out.write(last.get(live if cam == "program" else cam, black))
+                    log.append(({c: s for c, s in scores.items() if c in writers}, faces, wide))
                     self.frames += 1
                 self.stopping.wait(1 / FPS)
         except Exception as e:
@@ -233,6 +262,14 @@ class Recorder:
         (self.folder / "timeline.edl").write_text(edl(self.folder.name, cuts, self.frames), encoding="utf-8")
         (self.folder / "cuts.csv").write_text(csv(cuts, self.frames), encoding="utf-8")
         (self.folder / "timeline.xml").write_text(timeline_xml(self.folder, cuts, self.frames), encoding="utf-8")
+        try:  # rafinarea: aceleași reguli, dar cu tot filmul în față
+            final = refine(log, FPS)
+            render(self.folder, final, self.frames)
+            (self.folder / "final.xml").write_text(timeline_xml(self.folder, final, self.frames), encoding="utf-8")
+            (self.folder / "scores.json").write_text(json.dumps(log), encoding="utf-8")
+        except Exception as e:
+            self.error = repr(e)
+            print("rafinare:", self.error)
         archive = self.folder.with_suffix(".zip")
         partial = self.folder.with_suffix(".part")
         with zipfile.ZipFile(partial, "w") as z:  # fără compresie: MP4 e deja comprimat
