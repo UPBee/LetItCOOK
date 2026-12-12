@@ -21,13 +21,20 @@ telefoane ── HTTPS: cadre JPEG + volum ──> Mac (server Python) ──> d
 2. **FACS** (de făcut): mișcarea gurii din unitățile de acțiune AU25 (buze deschise) și AU26 (maxilar coborât), cu MediaPipe Face Landmarker. Contează mișcarea, nu doar gura deschisă.
 3. `score = voce * (0.3 + 0.7 * față)`. Camera se schimbă cel mult o dată la 1,5 s.
 
+## Sincronizare
+
+- Toate camerele sunt redate cu aceeași întârziere (0,3–1 s), aleasă după cel mai mare ping.
+- Toate telefoanele primesc aceeași calitate (`good` / `medium` / `low`), după cel mai slab.
+- O cameră cu peste 1,2 s întârziere e `weak`: nu mai e aleasă automat și nu le trage în jos pe celelalte.
+- `/cameras` are în plus `delay_ms`, `profile`, iar fiecare cameră `rtt` și `weak`.
+
 ## Cine ce face
 
 Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 
 | Cine | Branch | Fișiere | Ce urmează |
 |---|---|---|---|
-| **Victor**: backend | `victor` | `server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
+| **Victor**: backend | `victor` | `server.py`, `test_server.py`, `README.md`, `PLAN.md`, `CLAUDE.md` | stabilitate, integrare |
 | **Frantu**: interfață | `frantu` | `web/index.html`, `web/camera.html` | dashboard frumos, butoane Auto / manual |
 | **Claudiu**: AI | `claudiu` | `ai/`, `requirements.txt` | `ai/face.py` (FACS), reglat `ai/director.py` |
 
@@ -35,9 +42,10 @@ Fiecare fișier are un singur proprietar. Așa nu apar conflicte.
 
 | Cerere | Ce face |
 |---|---|
-| `POST /frame?cam=1&level=0.05` (corp: JPEG) | telefonul trimite un cadru și volumul (RMS); răspuns: `{"command": null}` sau `{"command": "flip"}` |
-| `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40}]}` |
+| `POST /frame?cam=1&level=0.05&rtt=90` (corp: JPEG) | cadru, volum (RMS), ping în ms; răspuns: `{"command": null sau "flip", "profile": {"width": 640, "quality": 0.6, "interval": 125}}` |
+| `GET /cameras` | `{"live": 1, "mode": "auto", "cameras": [{"id": 1, "voice": 0.8, "face": null, "score": 0.8, "age": 40, "conflict": false, "screen_time": 12.5}]}` (`conflict` = două telefoane pe același număr; `screen_time` = secunde live) |
 | `GET /frame/1.jpg` | ultimul cadru al camerei 1 |
+| `GET /live.jpg` | cadrul camerei live (pentru proiector) |
 | `POST /live?cam=2` / `POST /live?cam=auto` | alege manual camera live / revine la automat |
 | `POST /command?cam=1&action=flip` | camera față / spate |
 

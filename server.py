@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -22,32 +23,96 @@ PORT = int(os.environ.get("PORT", "8443"))
 MAX_FRAME = 2_000_000
 STALE_MS = 3000
 
+# sincronizare: toate camerele sunt redate cu aceeași întârziere, după cea mai lentă
+MIN_DELAY, MAX_DELAY = 0.3, 1.0  # secunde
+JITTER = 0.25                    # rezervă peste drumul telefon -> server
+WEAK_RTT = 1200                  # ms; peste atât camera e "slabă" și nu le mai trage pe celelalte
+# calitatea cerută tuturor telefoanelor, aleasă după cel mai mare ping
+PROFILES = {
+    "good":   {"width": 640, "quality": 0.6,  "interval": 125},
+    "medium": {"width": 480, "quality": 0.5,  "interval": 150},
+    "low":    {"width": 360, "quality": 0.45, "interval": 200},
+}
+
 lock = threading.Lock()
 cameras = {}  # id -> {"jpeg", "voice", "time"}
 faces = {}    # id -> 0..1, cât de mult vorbește fața (din ai/face.py)
 manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
+snapshot = {"live": None, "mode": "auto", "cameras": []}
+screen_time = {}  # id -> secunde petrecute live
+senders = {}      # id -> (ip, moment), ca să prindem două telefoane pe același număr
+conflicts = {}    # id -> momentul ultimului conflict
+delay = MIN_DELAY
+profile = "good"
+calm_since = 0.0  # de când ping-ul permite o calitate mai bună
 
 
-def state():
-    global live
+def frame_at(cam):
+    """Cel mai nou cadru mai vechi de `delay`, ca toate camerele să arate același moment."""
+    c = cameras.get(cam)
+    if not c:
+        return None
+    target = time.monotonic() - delay
+    with lock:
+        frames = list(c["frames"])
+    return next((jpeg for taken, jpeg in reversed(frames) if taken <= target), frames[0][1])
+
+
+def adapt(rtts, now):
+    """Reglează întârzierea și calitatea după cel mai mare ping dintre camerele bune."""
+    global delay, profile, calm_since
+    worst = max(rtts, default=0)
+    target = min(MAX_DELAY, max(MIN_DELAY, worst / 2000 + JITTER))
+    delay += (target - delay) * 0.05  # schimbare lină, fără salturi în video
+    wanted = "low" if worst > 500 else "medium" if worst > 250 else "good"
+    order = list(PROFILES)
+    if order.index(wanted) >= order.index(profile):  # mai slab: imediat
+        profile, calm_since = wanted, now
+    elif now - calm_since > 5:                       # mai bun: după 5 s de liniște
+        profile, calm_since = wanted, now
+
+
+def tick(dt=0.0):
+    """Alege camera live și adună timpul pe ecran. Merge și fără dashboard deschis."""
+    global live, snapshot
     now = time.monotonic()
     with lock:
         active = []
         for cam, c in sorted(cameras.items()):
             age = int((now - c["time"]) * 1000)
             if age >= STALE_MS:
+                faces.pop(cam, None)
                 continue
+            weak = c["rtt"] > WEAK_RTT or age > WEAK_RTT
             face = faces.get(cam)
             # fără analiza feței contează doar vocea
             score = c["voice"] if face is None else c["voice"] * (0.3 + 0.7 * face)
-            active.append({"id": cam, "voice": c["voice"], "face": face, "score": score, "age": age})
+            if weak:
+                score = 0.0  # regia nu trece pe o cameră care sacadează
+            active.append({"rtt": round(c["rtt"]), "weak": weak, "id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,
+                           "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
+        adapt([c["rtt"] for c in active if not c["weak"]], now)
         scores = {c["id"]: c["score"] for c in active}
         live = director.choose(scores, live, now)
         if manual in scores:
             live = manual
-        return {"live": live, "mode": "auto" if manual is None else "manual", "cameras": active}
+        if live is not None:
+            screen_time[live] = screen_time.get(live, 0.0) + dt
+        for c in active:
+            c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
+        snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
+                    "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
+
+
+def direct():
+    last = time.monotonic()
+    while True:
+        time.sleep(0.1)
+        now = time.monotonic()
+        tick(now - last)
+        last = now
 
 
 def analyze_faces():
@@ -102,12 +167,16 @@ class Handler(BaseHTTPRequestHandler):
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/cameras":
-            return self.reply(state())
+            return self.reply(snapshot)
+        if path == "/live.jpg":  # imaginea "de regie": mereu camera live
+            jpeg = frame_at(live)
+            if jpeg:
+                return self.reply(jpeg, "image/jpeg")
         if path.startswith("/frame/") and path.endswith(".jpg"):
             cam = path[len("/frame/"):-len(".jpg")]
-            frame = cameras.get(int(cam)) if cam.isdigit() else None
-            if frame:
-                return self.reply(frame["jpeg"], "image/jpeg")
+            jpeg = frame_at(int(cam)) if cam.isdigit() else None
+            if jpeg:
+                return self.reply(jpeg, "image/jpeg")
         self.reply({"error": "not found"}, status=404)
 
     def do_POST(self):
@@ -132,11 +201,26 @@ class Handler(BaseHTTPRequestHandler):
                 level = min(1.0, max(0.0, float(query.get("level", 0))))
             except ValueError:
                 level = 0.0
+            try:
+                rtt = min(10000.0, max(0.0, float(query.get("rtt", 0))))
+            except ValueError:
+                rtt = 0.0
+            ip, now = self.client_address[0], time.monotonic()
             with lock:
+                last_ip, seen = senders.get(cam, (ip, now))
+                if last_ip != ip and now - seen < STALE_MS / 1000:
+                    if now - conflicts.get(cam, -STALE_MS) >= STALE_MS / 1000:
+                        print(f"ATENȚIE: două telefoane folosesc cam={cam} ({last_ip} și {ip})")
+                    conflicts[cam] = now
+                senders[cam] = (ip, now)
                 voice = director.loudness(cam, level)
-                cameras[cam] = {"jpeg": body, "voice": voice, "time": time.monotonic()}
+                old = cameras.get(cam)
+                frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
+                frames.append((now - rtt / 2000, body))  # momentul aproximativ al filmării
+                smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
+                cameras[cam] = {"jpeg": body, "voice": voice, "time": now, "rtt": smooth, "frames": frames}
                 command = commands.pop(cam, None)
-            return self.reply({"command": command})
+            return self.reply({"command": command, "profile": PROFILES[profile]})
         if url.path == "/command" and query.get("action") == "flip":
             with lock:
                 commands[cam] = "flip"
@@ -172,7 +256,8 @@ def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate())
     server = Server((HOST, PORT), Handler)
-    threading.Thread(target=analyze_faces, daemon=True).start()
+    for job in (analyze_faces, direct):
+        threading.Thread(target=job, daemon=True).start()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()
