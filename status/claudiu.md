@@ -1,1 +1,5 @@
 # claudiu (AI)
+- Merge: `ai/face.py` (FACS: AU25 din distanța dintre buze, AU26 din `jawOpen`). Scorul vine din mișcarea gurii în ultima secundă, deci o gură deschisă și nemișcată dă 0. Fără față, scorul e 0 după 0,5 s. Durează ~30 ms pe cadru pe CPU.
+- Testat: autotest (`python -m ai.face poza.jpg`) și serverul cu cadre trimise prin `curl`. Nu e testat încă cu telefoane și oameni care vorbesc.
+- Victor: pe Mac trebuie `pip install -r requirements.txt` (MediaPipe 1.4.0, merge și pe Python 3.14). Fără el, serverul merge mai departe doar pe voce. Modelul `ai/face_landmarker.task` (3,7 MB) e în repo, ca să meargă fără internet.
+- Urmează: reglez pragurile (`FULL_MOTION` în `face.py`, `HOLD`/`MIN_SCORE`/`MARGIN` în `director.py`) la testul cu telefoanele.

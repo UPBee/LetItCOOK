@@ -24,6 +24,8 @@ const $ = id => document.getElementById(id);
 const canvas = document.createElement('canvas');
 let facing = 'environment';
 let audio, analyser, source;
+let settings = { width: 640, quality: 0.6, interval: 125 };  // serverul le poate schimba
+let rtt = 0;   // cât a durat ultima trimitere, ms
 let peak = 0;  // cel mai tare moment de la ultimul cadru trimis
 
 $('title').textContent = 'Camera ' + cam;
@@ -57,16 +59,19 @@ async function flip() {
 async function send() {
   const video = $('video');
   if (!video.videoWidth) return;
-  const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
+  const scale = Math.min(1, settings.width / Math.max(video.videoWidth, video.videoHeight));
   canvas.width = video.videoWidth * scale;
   canvas.height = video.videoHeight * scale;
   canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
-  const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', 0.6));
+  const blob = await new Promise(done => canvas.toBlob(done, 'image/jpeg', settings.quality));
   const level = peak.toFixed(4);
   peak = 0;
-  const res = await fetch(`/frame?cam=${cam}&level=${level}`, { method: 'POST', body: blob, signal: AbortSignal.timeout(5000) });
+  const sent = performance.now();
+  const res = await fetch(`/frame?cam=${cam}&level=${level}&rtt=${rtt}`, { method: 'POST', body: blob, signal: AbortSignal.timeout(5000) });
   if (!res.ok) throw new Error('server ' + res.status);
-  const { command } = await res.json();
+  const { command, profile } = await res.json();
+  rtt = Math.round(performance.now() - sent);
+  if (profile) settings = profile;
   $('status').textContent = 'Trimit către server';
   if (command === 'flip') await flip();
 }
@@ -75,7 +80,7 @@ async function loop() {
   const started = Date.now();
   try { await send(); }
   catch (e) { $('status').textContent = 'Fără legătură: ' + e.message; }
-  setTimeout(loop, Math.max(0, 125 - (Date.now() - started)));  // ~8 cadre/s
+  setTimeout(loop, Math.max(0, settings.interval - (Date.now() - started)));  // ritmul cerut de server
 }
 
 // ține ecranul aprins, altfel camera se oprește
