@@ -3,6 +3,7 @@
 Rulare: python3 server.py   (contractul API e în PLAN.md)
 """
 import json
+import mimetypes
 import os
 import shutil
 import socket
@@ -17,7 +18,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from ai import director
-from recorder import Recorder
+from recorder import FILES, Recorder
 
 ROOT = Path(__file__).parent
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -198,11 +199,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/record":
             return self.reply(recorder.status())
-        if path in ("/recording.zip", "/recording.mp4"):
-            folder = None if recorder.status()["recording"] else recorder.folder
-            if path.endswith(".zip"):
-                return self.download(folder and folder.with_suffix(".zip"), "application/zip")
-            return self.download(folder and folder / "program.mp4", "video/mp4")
+        fmt = path.removeprefix("/recording.")
+        if fmt != path and (fmt == "zip" or fmt in FILES):
+            try:
+                file = recorder.export(fmt)
+            except Exception as e:
+                return self.reply({"error": f"conversia a eșuat: {e}"}, status=500)
+            return self.download(file, mimetypes.guess_type(path)[0] or "application/octet-stream")
         if path == "/cameras":
             return self.reply(snapshot)
         if path == "/live.jpg":  # imaginea "de regie": mereu camera live
