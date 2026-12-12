@@ -1,0 +1,281 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>PatriCut · Shoot now. Edit already.</title>
+<meta name="description" content="PatriCut turns phones into a multi-camera studio with an AI director that cuts live and hands you an editor-ready project when the shoot ends.">
+<link rel="icon" href="assets/patricut-logo.png">
+<style>
+:root{--bg:#050505;--panel:#0d0e11;--panel2:#131418;--ink:#f7f7f2;--muted:#9a9ba1;--dim:#62636a;--line:#28292d;--red:#ff3040;--green:#73e0a1;--display:"Arial Narrow","Helvetica Neue",Inter,system-ui,sans-serif;--sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.55 var(--sans);-webkit-font-smoothing:antialiased}
+a{color:inherit}img{max-width:100%;display:block}
+.wrap{width:min(1180px,calc(100% - 48px));margin:0 auto}
+nav{position:sticky;top:0;z-index:20;background:#050505d9;backdrop-filter:blur(12px);border-bottom:1px solid #ffffff12}
+nav .wrap{display:flex;align-items:center;gap:28px;height:62px}
+.brand{display:flex;align-items:center;gap:8px;text-decoration:none}.brand img{height:34px;mix-blend-mode:screen}.brand span{font:800 24px var(--display);letter-spacing:-.06em;text-transform:uppercase;color:var(--red)}
+nav .links{display:flex;gap:22px;margin-left:auto;font-size:14px;color:var(--muted)}nav .links a{text-decoration:none}nav .links a:hover{color:var(--ink)}
+.btn{display:inline-flex;align-items:center;gap:9px;padding:13px 20px;border:1px solid #ffffff30;border-radius:4px;text-decoration:none;font-weight:600;font-size:15px;transition:all .2s}
+.btn:hover{border-color:var(--ink)}.btn.red{background:var(--red);border-color:var(--red);color:#120204}.btn.red:hover{background:#ff4a58}
+.btn svg{width:15px;height:15px;fill:currentColor}
+.eyebrow{font:12px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--red);margin:0 0 18px;display:flex;align-items:center;gap:10px}
+.eyebrow:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--red)}
+h1,h2,h3{font-family:var(--display);letter-spacing:-.045em;line-height:.95;margin:0}
+h1{font-size:clamp(56px,9vw,132px);font-weight:800}
+h2{font-size:clamp(40px,5.6vw,84px);font-weight:800}
+h3{font-size:clamp(24px,2.4vw,34px);font-weight:700;letter-spacing:-.03em;line-height:1.05}
+.lead{font-size:clamp(18px,1.6vw,23px);color:#c9cad0;max-width:720px;margin:26px 0 0}
+section{padding:120px 0;border-top:1px solid #ffffff0d}
+.hero{padding:110px 0 90px;border:0;position:relative;overflow:hidden}
+.hero .rec{position:absolute;top:34px;right:0;font:12px var(--mono);letter-spacing:.14em;color:var(--muted);display:flex;align-items:center;gap:8px}
+.hero .rec i{width:9px;height:9px;border-radius:50%;background:var(--red);animation:blink 1.2s infinite}@keyframes blink{50%{opacity:.25}}
+.hero h1 em{font-style:normal;color:var(--red)}
+.hero .cta{display:flex;flex-wrap:wrap;gap:12px;margin-top:40px}
+.hero-shot{margin-top:70px;position:relative;border:1px solid var(--line);border-radius:8px;overflow:hidden;box-shadow:0 40px 120px #ff30401c}
+.hero-shot img{width:100%}
+.hero-shot .tag{position:absolute;left:16px;bottom:16px;background:#050505cc;border:1px solid #ffffff22;padding:6px 10px;font:11px var(--mono);letter-spacing:.1em;border-radius:3px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-top:70px}
+.stat{background:var(--bg);padding:26px 24px}.stat b{display:block;font:800 clamp(34px,4vw,54px) var(--display);letter-spacing:-.05em;line-height:1}.stat span{display:block;color:var(--muted);font-size:14px;margin-top:8px}
+.video-block{display:grid;grid-template-columns:1fr 1.55fr;gap:56px;align-items:center}
+.video-block.flip{grid-template-columns:1.55fr 1fr}.video-block.flip .text{order:2}
+.player{position:relative;aspect-ratio:16/9;background:#0b0c0f;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.player video{width:100%;height:100%;display:block;object-fit:cover;background:#000}
+.player .missing{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:30px;background:linear-gradient(#050505b3,#050505e6),var(--poster) center/cover}
+.player.empty video{display:none}.player.empty .missing{display:flex}
+.player .missing .play{width:74px;height:74px;border-radius:50%;border:2px solid var(--red);display:grid;place-items:center}.player .missing .play svg{width:26px;fill:var(--red);margin-left:5px}
+.player .missing b{font:700 20px var(--display);letter-spacing:-.02em}.player .missing small{font:12px var(--mono);color:var(--muted)}
+.files{margin-top:42px;display:grid;gap:10px;max-width:460px}
+.file{display:flex;justify-content:space-between;padding:13px 16px;background:var(--panel);border:1px solid var(--line);font:13px var(--mono);color:#c6c7cc}
+.file:nth-child(2){transform:translateX(14px) rotate(.6deg)}.file:nth-child(3){transform:translateX(5px) rotate(-.8deg)}.file:nth-child(4){transform:translateX(22px) rotate(1deg)}
+.file:last-child{border-color:var(--red);color:var(--red)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
+.pipeline{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:60px;position:relative}
+.step{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:22px 20px;position:relative}
+.step.core{border-color:var(--red);background:linear-gradient(160deg,#2a1017,#0d0b0e)}
+.step .n{font:11px var(--mono);color:var(--dim);letter-spacing:.1em}
+.step h3{font-size:22px;margin:12px 0 10px}.step p{margin:0;color:var(--muted);font-size:14px;line-height:1.5}
+.step:not(:last-child):after{content:"→";position:absolute;right:-13px;top:50%;transform:translateY(-50%);color:var(--red);font-size:18px;z-index:2}
+.rules{display:flex;flex-wrap:wrap;gap:9px;margin-top:30px}
+.rule{padding:8px 14px;border:1px solid var(--line);border-radius:30px;font-size:14px;color:#c6c7cc;background:var(--panel)}
+.rule.on{border-color:var(--red);color:var(--ink);background:#2a1017}
+.shot{border:1px solid var(--line);border-radius:8px;overflow:hidden;cursor:zoom-in;background:var(--panel);transition:transform .3s,border-color .3s}
+.shot:hover{transform:translateY(-4px);border-color:#ffffff40}
+.shot img{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top}
+.shot figcaption{padding:16px 18px 18px}.shot figcaption b{display:block;font-size:16px}.shot figcaption span{color:var(--muted);font-size:14px}
+.gallery{display:grid;grid-template-columns:repeat(6,1fr);gap:18px;margin-top:56px}
+.gallery figure{margin:0}.gallery .g1{grid-column:span 4;grid-row:span 2}.gallery .g1 img{aspect-ratio:auto;height:calc(100% - 78px)}
+.gallery .g2,.gallery .g3{grid-column:span 2}.gallery .g4,.gallery .g5,.gallery .g6{grid-column:span 2}
+.before-after{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-top:40px}
+.before-after figure{margin:0;position:relative;border-radius:8px;overflow:hidden;border:1px solid var(--line)}
+.before-after figcaption{position:absolute;left:14px;top:14px;background:#050505cc;padding:6px 10px;border-radius:3px;font:11px var(--mono);letter-spacing:.1em}
+.deliver{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:56px}
+.card{border-top:1px solid #5b5c62;background:linear-gradient(150deg,#15161a,#09090b);padding:30px 28px;border-radius:0 0 6px 6px}
+.card.featured{border-color:var(--red);background:linear-gradient(150deg,#2c1219,#0d0b0e)}
+.card .label{font:11px var(--mono);letter-spacing:.1em;color:#b1b1b9}.card h3{margin:14px 0 12px}.card p{color:#bfc0c6;margin:0 0 22px;font-size:16px}
+.card .formats{font:12px/1.9 var(--mono);color:#e0e0e5;border-top:1px solid #ffffff20;padding-top:14px}
+.audience{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:50px}
+.aud{padding:24px;border:1px solid var(--line);border-radius:6px;background:var(--panel)}.aud b{font:600 15px var(--mono);display:block;margin-bottom:10px;color:var(--ink)}.aud span{color:var(--muted);font-size:15px}
+.tech{display:grid;grid-template-columns:repeat(3,1fr);gap:1px;background:var(--line);border:1px solid var(--line);margin-top:50px}
+.tech div{background:var(--bg);padding:26px}.tech b{display:block;font-size:16px;margin-bottom:8px}.tech span{color:var(--muted);font-size:14px}
+.team{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin-top:50px}
+.member{padding:24px;border:1px solid var(--line);border-radius:6px}.member .av{width:46px;height:46px;border-radius:50%;background:#2a1017;border:1px solid var(--red);display:grid;place-items:center;font:800 18px var(--display);color:var(--red);margin-bottom:16px}
+.member b{display:block;font-size:17px}.member span{color:var(--muted);font-size:14px}
+.finale{text-align:center;padding:150px 0}
+.finale h2{font-size:clamp(60px,10vw,150px)}.finale h2 em{font-style:normal;color:var(--red)}
+.finale .cta{display:flex;justify-content:center;gap:12px;margin-top:44px}
+footer{border-top:1px solid #ffffff12;padding:30px 0;color:var(--dim);font:12px var(--mono)}
+footer .wrap{display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap}
+.lightbox{position:fixed;inset:0;z-index:50;background:#000000ee;display:none;align-items:center;justify-content:center;padding:40px;cursor:zoom-out}
+.lightbox.open{display:flex}.lightbox img{max-height:100%;border-radius:6px;box-shadow:0 30px 100px #000}
+.lightbox p{position:absolute;bottom:18px;left:0;right:0;text-align:center;color:var(--muted);font-size:14px;margin:0}
+.reveal{opacity:0;transform:translateY(30px);transition:opacity .8s,transform .8s cubic-bezier(.16,1,.3,1)}.reveal.in{opacity:1;transform:none}
+@media(max-width:960px){.video-block,.video-block.flip,.two{grid-template-columns:1fr;gap:36px}.video-block.flip .text{order:0}.pipeline{grid-template-columns:1fr}.step:not(:last-child):after{content:"↓";right:50%;top:auto;bottom:-17px;transform:none}.gallery{grid-template-columns:1fr}.gallery figure{grid-column:auto!important;grid-row:auto!important}.gallery .g1 img{height:auto}.deliver,.audience,.tech,.team{grid-template-columns:1fr 1fr}.stats{grid-template-columns:1fr 1fr}nav .links{display:none}}
+@media(max-width:600px){.deliver,.audience,.tech,.team,.before-after{grid-template-columns:1fr}section{padding:80px 0}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal{opacity:1;transform:none}}
+</style>
+</head>
+<body>
+
+<nav><div class="wrap">
+  <a class="brand" href="#top"><img src="assets/patricut-logo.png" alt=""><span>PatriCut</span></a>
+  <div class="links"><a href="#idea">The idea</a><a href="#how">How it works</a><a href="#director">AI director</a><a href="#screens">Screens</a><a href="#demo">Demo</a><a href="#team">Team</a></div>
+  <a class="btn red" href="#demo"><svg viewBox="0 0 10 12"><path d="M0 0l10 6-10 6z"/></svg>Watch demo</a>
+</div></nav>
+
+<header class="hero" id="top"><div class="wrap">
+  <div class="rec"><i></i>REC · LIVE</div>
+  <p class="eyebrow">Real-time audio &amp; video pre-processing</p>
+  <h1>Shoot now.<br><em>Edit already.</em></h1>
+  <p class="lead">Phones become a multi-camera studio. An AI director watches every angle, cuts to whoever is speaking, live, and when the shoot ends you already have the video and an editor-ready project.</p>
+  <div class="cta">
+    <a class="btn red" href="#idea"><svg viewBox="0 0 10 12"><path d="M0 0l10 6-10 6z"/></svg>Watch the idea</a>
+    <a class="btn" href="#demo">See the live demo</a>
+  </div>
+  <div class="hero-shot reveal"><img src="assets/dashboard.jpg" alt="PatriCut dashboard: three phone cameras on the left, the program monitor in the middle, the director inspector on the right"><span class="tag">PATRICUT STUDIO · 3 PHONES · AUTO DIRECTOR</span></div>
+  <div class="stats reveal">
+    <div class="stat"><b>0</b><span>cameras to buy: any phone joins with a link</span></div>
+    <div class="stat"><b>5 s</b><span>look-ahead, so cuts land before someone speaks</span></div>
+    <div class="stat"><b>1080p</b><span>per phone, streamed live over WebRTC</span></div>
+    <div class="stat"><b>1 click</b><span>to the final cut + Premiere / DaVinci project</span></div>
+  </div>
+</div></header>
+
+<section id="idea"><div class="wrap">
+  <div class="video-block">
+    <div class="text reveal">
+      <p class="eyebrow">The idea</p>
+      <h2>The show ended. The suffering didn't.</h2>
+      <p class="lead">Files arrive. Audio drifts. Timelines multiply. Hours of footage wait for one editor. What if post-production started before production ended?</p>
+      <div class="files">
+        <div class="file"><span>FINAL.mp4</span><span>00:42:18</span></div>
+        <div class="file"><span>FINAL_v2.mp4</span><span>00:42:18</span></div>
+        <div class="file"><span>FINAL_ACTUAL.mp4</span><span>00:42:19</span></div>
+        <div class="file"><span>FINAL_ACTUAL_REAL.mp4</span><span>00:42:18</span></div>
+        <div class="file"><span>PLEASE_GOD_FINAL.mp4</span><span>???</span></div>
+      </div>
+    </div>
+    <div class="player reveal" data-name="idea.mp4" style="--poster:url(assets/cut-wide.jpg)">
+      <video controls preload="metadata" poster="assets/cut-wide.jpg" src="media/idea.mp4"></video>
+      <div class="missing"><div class="play"><svg viewBox="0 0 10 12"><path d="M0 0l10 6-10 6z"/></svg></div><b>The idea, in 2 minutes</b><small>video coming soon · site/media/idea.mp4</small></div>
+    </div>
+  </div>
+</div></section>
+
+<section id="how"><div class="wrap">
+  <p class="eyebrow">How it works</p>
+  <h2>Production in.<br>Head start out.</h2>
+  <p class="lead">Everything runs on one laptop on set. No capture cards, no cables, no cloud upload.</p>
+  <div class="pipeline">
+    <div class="step reveal"><span class="n">01 · JOIN</span><h3>Phones</h3><p>Scan a link, press start. Each phone streams 1080p video and its microphone over WebRTC.</p></div>
+    <div class="step reveal"><span class="n">02 · SEE</span><h3>Faces</h3><p>Every frame: face detection (YuNet), light correction, mouth and expression landmarks.</p></div>
+    <div class="step core reveal"><span class="n">03 · DECIDE</span><h3>AI director</h3><p>Light-ASD matches lips to sound. The director picks the speaker's close-up or the wide shot, 5 s ahead.</p></div>
+    <div class="step reveal"><span class="n">04 · RECORD</span><h3>Live cut</h3><p>The program is recorded as it is cut, with every camera and audio track kept in sync.</p></div>
+    <div class="step reveal"><span class="n">05 · EXPORT</span><h3>Deliver</h3><p>Final MP4, vertical 9:16, Premiere XML, DaVinci EDL and markers. Ready to post or keep cutting.</p></div>
+  </div>
+</div></section>
+
+<section id="director"><div class="wrap">
+  <div class="two">
+    <div class="reveal">
+      <p class="eyebrow">The AI director, explained</p>
+      <h2>It cuts like an editor. And shows its work.</h2>
+      <p class="lead">The director doesn't just react. It watches 5 seconds into the future, so the cut lands just before someone starts talking, not after. Every decision has a reason you can see live.</p>
+      <div class="rules">
+        <span class="rule on">🗣 Someone speaks → their close-up</span>
+        <span class="rule">⏩ Cut just before they start</span>
+        <span class="rule">👥 Two talk at once → wide</span>
+        <span class="rule">😄 Group laughs → wide</span>
+        <span class="rule">🤫 Silence → wide</span>
+        <span class="rule">⏱ At least 2 s per shot</span>
+        <span class="rule">🔄 Over 10 s on one face → change</span>
+      </div>
+    </div>
+    <figure class="shot reveal" data-caption="The director's brain, live: what is on air and why, what comes next, faces that speak in green, and the plan for the next 5 seconds."><img src="assets/regie.jpg" alt="Live view of the director's decisions"><figcaption><b>The director's brain, live</b><span>Reason for every cut, faces that speak, and the plan for the next 5 s.</span></figcaption></figure>
+  </div>
+  <div class="before-after">
+    <figure class="reveal"><img src="assets/cut-wide.jpg" alt="Wide shot of the whole table"><figcaption>NOBODY TALKS · WIDE</figcaption></figure>
+    <figure class="reveal"><img src="assets/cut-closeup.jpg" alt="Close-up of the person who is speaking"><figcaption>SOMEONE TALKS · CLOSE-UP</figcaption></figure>
+  </div>
+</div></section>
+
+<section id="screens"><div class="wrap">
+  <p class="eyebrow">Screens</p>
+  <h2>One laptop.<br>A whole control room.</h2>
+  <div class="gallery">
+    <figure class="shot g1 reveal" data-caption="PatriCut Studio: every phone on the left, the program monitor in the middle, the director's signals on the right."><img src="assets/dashboard.jpg" alt="Dashboard"><figcaption><b>Studio dashboard</b><span>Every camera, the program monitor, live / wide / flip per phone, record and export.</span></figcaption></figure>
+    <figure class="shot g2 reveal" data-caption="How the director decides: reason on air, next cut, rule that fired, timeline with the plan."><img src="assets/regie.jpg" alt="Director view"><figcaption><b>How it decides</b><span>Live reasons for every cut.</span></figcaption></figure>
+    <figure class="shot g3 reveal" data-caption="Export: final cut, Premiere package, DaVinci markers, EDL, vertical and GIF."><img src="assets/export.jpg" alt="Export page"><figcaption><b>Export</b><span>Final video and editable project.</span></figcaption></figure>
+    <!-- Mai adăugați capturi aici: copiați un <figure class="shot g4 reveal">…</figure> cu imaginea în site/assets/ -->
+  </div>
+</div></section>
+
+<section id="demo"><div class="wrap">
+  <div class="video-block flip">
+    <div class="player reveal" data-name="demo.mp4" style="--poster:url(assets/dashboard.jpg)">
+      <video controls preload="metadata" poster="assets/dashboard.jpg" src="media/demo.mp4"></video>
+      <div class="missing"><div class="play"><svg viewBox="0 0 10 12"><path d="M0 0l10 6-10 6z"/></svg></div><b>Live demo</b><small>video coming soon · site/media/demo.mp4</small></div>
+    </div>
+    <div class="text reveal">
+      <p class="eyebrow">Live demo</p>
+      <h2>Three phones. Zero editors.</h2>
+      <p class="lead">We put three phones on a table and talked. PatriCut switched cameras on its own, then exported the cut and the Premiere project the moment we pressed stop.</p>
+    </div>
+  </div>
+</div></section>
+
+<section id="deliver"><div class="wrap">
+  <p class="eyebrow">When filming ends</p>
+  <h2>One shoot. Multiple deliverables.</h2>
+  <div class="deliver">
+    <div class="card featured reveal"><span class="label">01 / THE VIDEO</span><h3>Hit export.</h3><p>A finished cut, with sound, for your next upload.</p><div class="formats">MP4 · MOV · WEBM<br>VERTICAL 9:16 · GIF</div></div>
+    <div class="card reveal"><span class="label">02 / THE EDITABLE PROJECT</span><h3>Make it yours.</h3><p>Keep cutting in Premiere Pro or DaVinci Resolve. Every cut is already there.</p><div class="formats">PREMIERE XML TIMELINE<br>EDL · RESOLVE MARKERS</div></div>
+    <div class="card reveal"><span class="label">03 / THE SOURCE PACKAGE</span><h3>Keep the takes.</h3><p>Every angle and every microphone. Room for a better idea.</p><div class="formats">CAMERA MP4s · WAV TRACKS<br>ZIP · CSV CUT LIST</div></div>
+  </div>
+  <div class="audience">
+    <div class="aud reveal"><b>YouTube challenges</b><span>Last to leave? The editor.</span></div>
+    <div class="aud reveal"><b>Podcasts</b><span>“One quick question.” Two hours later.</span></div>
+    <div class="aud reveal"><b>Artist backstage</b><span>The best take wasn't in the script.</span></div>
+    <div class="aud reveal"><b>Creator shows</b><span>Everyone has a camera. Someone has to cut.</span></div>
+  </div>
+</div></section>
+
+<section id="tech"><div class="wrap">
+  <p class="eyebrow">Under the hood</p>
+  <h2>Built in a weekend. Built to run on set.</h2>
+  <div class="tech">
+    <div class="reveal"><b>WebRTC from the browser</b><span>No app to install. Phones join with a link, 1080p at 30 fps with sound.</span></div>
+    <div class="reveal"><b>YuNet + MediaPipe</b><span>Face detection with light correction for dark, colored stage lighting.</span></div>
+    <div class="reveal"><b>Light-ASD</b><span>Active speaker detection: lips and voice together, not just loudness.</span></div>
+    <div class="reveal"><b>Viterbi director</b><span>Plans the whole next 5 s of cuts at once, with editing rules as soft costs.</span></div>
+    <div class="reveal"><b>CUDA-ready</b><span>Models run on the laptop GPU when there is one, and on the CPU when there isn't.</span></div>
+    <div class="reveal"><b>Python standard library</b><span>The server is plain Python: easy to run on any laptop.</span></div>
+  </div>
+</div></section>
+
+<section id="team"><div class="wrap">
+  <p class="eyebrow">Team</p>
+  <h2>We don't replace editors.<br>We replace their nightmares.</h2>
+  <div class="team">
+    <div class="member reveal"><div class="av">V</div><b>Victor</b><span>Server, director logic, recording &amp; export</span></div>
+    <div class="member reveal"><div class="av">C</div><b>Claudiu</b><span>WebRTC streaming, GPU setup</span></div>
+    <div class="member reveal"><div class="av">P</div><b>Patrick</b><span>Face &amp; active speaker models</span></div>
+    <div class="member reveal"><div class="av">F</div><b>Frantu</b><span>Studio dashboard</span></div>
+  </div>
+</div></section>
+
+<section class="finale"><div class="wrap">
+  <p class="eyebrow" style="justify-content:center">The future starts on set</p>
+  <h2>You're already<br><em>ahead.</em></h2>
+  <div class="cta"><a class="btn red" href="#demo"><svg viewBox="0 0 10 12"><path d="M0 0l10 6-10 6z"/></svg>Watch the demo</a><a class="btn" href="#idea">Watch the idea</a></div>
+</div></section>
+
+<footer><div class="wrap"><span>PATRICUT · REAL-TIME AUDIO &amp; VIDEO PRE-PROCESSING</span><span>HACKSTAGE HACKATHON 2026</span></div></footer>
+
+<div class="lightbox" id="lightbox"><img alt=""><p></p></div>
+
+<script>
+// video lipsă (încă nefilmat): arătăm un afiș în loc de playerul gol
+document.querySelectorAll('.player').forEach(p => {
+  const v = p.querySelector('video');
+  const empty = () => p.classList.add('empty');
+  v.addEventListener('error', empty);
+  v.querySelector?.('source')?.addEventListener('error', empty);
+  if (v.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) empty();
+});
+// capturi mărite la click
+const box = document.getElementById('lightbox');
+document.querySelectorAll('.shot').forEach(f => f.addEventListener('click', () => {
+  const img = f.querySelector('img');
+  box.querySelector('img').src = img.src; box.querySelector('img').alt = img.alt;
+  box.querySelector('p').textContent = f.dataset.caption || '';
+  box.classList.add('open');
+}));
+box.addEventListener('click', () => box.classList.remove('open'));
+addEventListener('keydown', e => { if (e.key === 'Escape') box.classList.remove('open'); });
+// apariție la scroll
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } }), { threshold: .12 });
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+</script>
+</body>
+</html>
