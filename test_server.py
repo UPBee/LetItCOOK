@@ -102,5 +102,24 @@ assert next(c for c in cameras()["cameras"] if c["id"] == 7)["score"] == 0.6
 post("/frame?cam=7&level=0.02", b"sapte")
 assert next(c for c in cameras()["cameras"] if c["id"] == 7)["mic"] is True
 
+# WebRTC: cadrele intră prin ingest(), comenzile merg pe data channel
+class FakeRtc:
+    sent = []
+
+    def offer(self, cam, sdp, type):
+        return {"sdp": f"raspuns-{cam}-{sdp}", "type": "answer"}
+
+    def command(self, cam, text):
+        self.sent.append((cam, text))
+        return True
+
+
+server.rtc = FakeRtc()
+assert post("/offer?cam=2", json.dumps({"sdp": "x", "type": "offer"}).encode()) == {"sdp": "raspuns-2-x", "type": "answer"}
+server.ingest(8, b"opt", 0.02, 0)
+assert urlopen(base + "/frame/8.jpg", timeout=5).read() == b"opt"
+post("/command?cam=8&action=flip")
+assert FakeRtc.sent == [(8, "flip")] and 8 not in server.commands
+
 httpd.shutdown()
 print("ok")

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ro">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera (WebRTC)</title>
+<style>
+  body { margin: 0; background: #111; color: #eee; font: 18px system-ui; text-align: center; }
+  video { width: 100%; max-height: 70vh; background: #000; }
+  button { font: inherit; padding: 16px 24px; margin: 8px; border-radius: 12px; border: 0; }
+  a { color: #8bf; }
+</style>
+</head>
+<body>
+<h2 id="title"></h2>
+<video id="video" autoplay muted playsinline></video>
+<div>
+  <button id="start">Pornește camera</button>
+  <button id="flip" disabled>Schimbă camera</button>
+</div>
+<p id="status"></p>
+<p><a id="fallback">Nu merge? Folosește varianta veche</a></p>
+<script>
+const cam = Number(new URLSearchParams(location.search).get('cam')) || 1;
+const $ = id => document.getElementById(id);
+let facing = 'environment', stream, pc, retry;
+
+$('title').textContent = 'Camera ' + cam + ' · WebRTC';
+$('fallback').href = '/camera?cam=' + cam;
+const say = text => { $('status').textContent = text; };
+
+async function openCamera() {
+  stream?.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+    audio: { autoGainControl: false, noiseSuppression: false, echoCancellation: false },
+  });
+  $('video').srcObject = stream;
+  await $('video').play();
+}
+
+async function connect() {
+  clearTimeout(retry);
+  pc?.close();
+  const peer = pc = new RTCPeerConnection({ iceServers: [] });  // aceeași rețea: fără STUN
+  stream.getTracks().forEach(track => peer.addTrack(track, stream));
+  peer.createDataChannel('control').onmessage = e => { if (e.data === 'flip') flip(); };
+  peer.onconnectionstatechange = () => {
+    if (peer !== pc) return;
+    say({ connected: 'Trimit către server', connecting: 'Mă conectez…' }[peer.connectionState] || 'Fără legătură, reîncerc…');
+    if (['failed', 'disconnected'].includes(peer.connectionState)) later();
+  };
+  try {
+    await peer.setLocalDescription(await peer.createOffer());
+    // serverul primește toate adresele dintr-o dată (fără trickle ICE)
+    await new Promise(done => {
+      if (peer.iceGatheringState === 'complete') return done();
+      peer.addEventListener('icegatheringstatechange', () => peer.iceGatheringState === 'complete' && done());
+      setTimeout(done, 3000);
+    });
+    const res = await fetch('/offer?cam=' + cam, {
+      method: 'POST',
+      body: JSON.stringify(peer.localDescription),
+      signal: AbortSignal.timeout(10000),
+    });
+    const answer = await res.json();
+    if (!res.ok) throw new Error(answer.error);
+    await peer.setRemoteDescription(answer);
+  } catch (e) {
+    if (peer !== pc) return;
+    say(e.message);
+    later();
+  }
+}
+
+function later() {
+  clearTimeout(retry);
+  retry = setTimeout(connect, 3000);
+}
+
+async function flip() {
+  facing = facing === 'environment' ? 'user' : 'environment';
+  try {
+    await openCamera();
+    // înlocuim pistele fără să refacem conexiunea
+    for (const sender of pc.getSenders()) await sender.replaceTrack(stream.getTracks().find(t => t.kind === sender.track?.kind) || null);
+  } catch (e) { say('Eroare cameră: ' + e.message); }
+}
+
+$('start').onclick = async () => {
+  $('start').disabled = true;
+  try { await openCamera(); }
+  catch (e) { say('Eroare cameră: ' + e.message); $('start').disabled = false; return; }
+  $('flip').disabled = false;
+  navigator.wakeLock?.request('screen').catch(() => {});
+  connect();
+};
+$('flip').onclick = flip;
+</script>
+</body>
+</html>

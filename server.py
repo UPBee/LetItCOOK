@@ -20,6 +20,13 @@ from urllib.parse import parse_qs, urlparse
 from ai import director
 from recorder import FILES, Recorder
 
+try:
+    import rtc  # WebRTC (WEBRTC.md); serverul merge și fără el
+except ImportError as e:
+    rtc = None
+    if e.name != "rtc":
+        print("WebRTC e oprit, lipsește:", e.name)
+
 ROOT = Path(__file__).parent
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8443"))
@@ -75,6 +82,30 @@ def record_sources():
 
 
 recorder = Recorder(record_sources)
+
+
+def ingest(cam, jpeg, level, rtt, ip="webrtc"):
+    """Un cadru nou de la o cameră, fie din POST /frame, fie din WebRTC (rtc.py)."""
+    now = time.monotonic()
+    with lock:
+        last_ip, seen = senders.get(cam, (ip, now))
+        if last_ip != ip and now - seen < STALE_MS / 1000:
+            if now - conflicts.get(cam, -STALE_MS) >= STALE_MS / 1000:
+                print(f"ATENȚIE: două telefoane folosesc cam={cam} ({last_ip} și {ip})")
+            conflicts[cam] = now
+        senders[cam] = (ip, now)
+        voice = director.loudness(cam, level)
+        if level > 0:
+            heard[cam] = now
+            silent_since.pop(cam, None)
+        elif now - silent_since.setdefault(cam, now) >= NO_MIC and cam not in muted:
+            muted.add(cam)
+            print(f"ATENȚIE: camera {cam} nu trimite sunet. Redeschideți pagina și permiteți microfonul.")
+        old = cameras.get(cam)
+        frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
+        frames.append((now - rtt / 2000, jpeg))  # momentul aproximativ al filmării
+        smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
+        cameras[cam] = {"jpeg": jpeg, "voice": voice, "time": now, "rtt": smooth, "frames": frames}
 
 
 def adapt(rtts, now):
@@ -194,7 +225,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path = urlparse(self.path).path
-        pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html"}
+        pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html",
+                 "/camera-rtc": "camera_rtc.html"}
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
         if path == "/record":
@@ -234,6 +266,15 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(recorder.start() if query["action"] == "start" else recorder.stop())
             except ImportError:
                 return self.reply({"error": "lipsește OpenCV: porniți cu .venv/bin/python server.py"}, status=503)
+        if url.path == "/offer" and cam.isdigit():
+            if rtc is None:
+                return self.reply({"error": "WebRTC nu e pornit; folosiți /camera"}, status=503)
+            try:
+                offer = json.loads(body)
+                return self.reply(rtc.offer(int(cam), offer["sdp"], offer["type"]))
+            except Exception as e:
+                print(f"webrtc, camera {cam}: {e!r}")
+                return self.reply({"error": "conectarea WebRTC a eșuat"}, status=500)
         if url.path == "/live" and (cam == "auto" or cam.isdigit()):
             with lock:
                 manual = None if cam == "auto" else int(cam)
@@ -250,31 +291,14 @@ class Handler(BaseHTTPRequestHandler):
                 rtt = min(10000.0, max(0.0, float(query.get("rtt", 0))))
             except ValueError:
                 rtt = 0.0
-            ip, now = self.client_address[0], time.monotonic()
+            ingest(cam, body, level, rtt, self.client_address[0])
             with lock:
-                last_ip, seen = senders.get(cam, (ip, now))
-                if last_ip != ip and now - seen < STALE_MS / 1000:
-                    if now - conflicts.get(cam, -STALE_MS) >= STALE_MS / 1000:
-                        print(f"ATENȚIE: două telefoane folosesc cam={cam} ({last_ip} și {ip})")
-                    conflicts[cam] = now
-                senders[cam] = (ip, now)
-                voice = director.loudness(cam, level)
-                if level > 0:
-                    heard[cam] = now
-                    silent_since.pop(cam, None)
-                elif now - silent_since.setdefault(cam, now) >= NO_MIC and cam not in muted:
-                    muted.add(cam)
-                    print(f"ATENȚIE: camera {cam} nu trimite sunet. Redeschideți pagina și permiteți microfonul.")
-                old = cameras.get(cam)
-                frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
-                frames.append((now - rtt / 2000, body))  # momentul aproximativ al filmării
-                smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
-                cameras[cam] = {"jpeg": body, "voice": voice, "time": now, "rtt": smooth, "frames": frames}
                 command = commands.pop(cam, None)
             return self.reply({"command": command, "profile": PROFILES[profile]})
         if url.path == "/command" and query.get("action") == "flip":
-            with lock:
-                commands[cam] = "flip"
+            if not (rtc and rtc.command(cam, "flip")):  # telefon pe calea veche
+                with lock:
+                    commands[cam] = "flip"
             return self.reply({"ok": True})
         self.reply({"error": "not found"}, status=404)
 
@@ -307,6 +331,8 @@ def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate())
     server = Server((HOST, PORT), Handler)
+    if rtc:
+        rtc.start(ingest)
     for job in (analyze_faces, direct):
         threading.Thread(target=job, daemon=True).start()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul
@@ -315,6 +341,8 @@ def main():
     print(f"Dashboard:  https://localhost:{PORT}/")
     for cam in (1, 2, 3):
         print(f"Telefon {cam}:  https://{ip}:{PORT}/camera?cam={cam}")
+    if rtc:
+        print(f"WebRTC:     https://{ip}:{PORT}/camera-rtc?cam=1")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
