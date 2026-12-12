@@ -10,5 +10,7 @@ Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
 3. Pe Mac: `https://localhost:8443/`
 4. Pe fiecare telefon: adresa „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”.
 
+Înregistrare și export pentru Premiere: `https://localhost:8443/export`. Dezarhivați, apoi în Premiere: File → Import → `timeline.xml`.
+
 Dacă macOS întreabă dacă Python poate primi conexiuni, alegeți „Allow”.
 Oricine din aceeași rețea poate vedea camerele, deci folosiți hotspotul vostru.

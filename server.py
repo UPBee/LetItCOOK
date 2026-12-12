@@ -4,6 +4,7 @@ Rulare: python3 server.py   (contractul API e în PLAN.md)
 """
 import json
 import os
+import shutil
 import socket
 import ssl
 import subprocess
@@ -16,6 +17,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from ai import director
+from recorder import Recorder
 
 ROOT = Path(__file__).parent
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -58,6 +60,16 @@ def frame_at(cam):
     with lock:
         frames = list(c["frames"])
     return next((jpeg for taken, jpeg in reversed(frames) if taken <= target), frames[0][1])
+
+
+def record_sources():
+    with lock:
+        ids = [c["id"] for c in snapshot["cameras"]]
+    jpegs = {cam: frame_at(cam) for cam in ids}
+    return snapshot["live"], {cam: jpeg for cam, jpeg in jpegs.items() if jpeg}
+
+
+recorder = Recorder(record_sources)
 
 
 def adapt(rtts, now):
@@ -161,11 +173,29 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def download(self, path, ctype):
+        if not path or not path.is_file():
+            return self.reply({"error": "nu există încă o înregistrare"}, status=404)
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(path.stat().st_size))
+        self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+        self.end_headers()
+        with path.open("rb") as f:
+            shutil.copyfileobj(f, self.wfile)
+
     def do_GET(self):
         path = urlparse(self.path).path
-        pages = {"/": "index.html", "/camera": "camera.html"}
+        pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html"}
         if path in pages:
             return self.reply((ROOT / "web" / pages[path]).read_bytes(), "text/html; charset=utf-8")
+        if path == "/record":
+            return self.reply(recorder.status())
+        if path in ("/recording.zip", "/recording.mp4"):
+            folder = None if recorder.status()["recording"] else recorder.folder
+            if path.endswith(".zip"):
+                return self.download(folder and folder.with_suffix(".zip"), "application/zip")
+            return self.download(folder and folder / "program.mp4", "video/mp4")
         if path == "/cameras":
             return self.reply(snapshot)
         if path == "/live.jpg":  # imaginea "de regie": mereu camera live
@@ -189,6 +219,11 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"error": "frame too big"}, status=413)
         body = self.rfile.read(length)
         cam = query.get("cam", "")
+        if url.path == "/record" and query.get("action") in ("start", "stop"):
+            try:
+                return self.reply(recorder.start() if query["action"] == "start" else recorder.stop())
+            except ImportError:
+                return self.reply({"error": "lipsește OpenCV: porniți cu .venv/bin/python server.py"}, status=503)
         if url.path == "/live" and (cam == "auto" or cam.isdigit()):
             with lock:
                 manual = None if cam == "auto" else int(cam)
