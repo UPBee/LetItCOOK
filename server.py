@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from ai import director
+from ai import director, scene
 from montage import Editor
 from recorder import FILES, Recorder
 
@@ -56,7 +56,8 @@ manual = None  # camera aleasă de om; None = automat
 commands = {}  # id -> comandă în așteptare
 live = None
 editor = Editor()
-wide = None   # camera cu cadrul larg (toți în imagine), dacă există
+wide = None   # camera cu cadrul larg (toți în imagine), aleasă de om
+wide_guess = None  # ghicită de ai/scene (≥2 fețe mici), folosită doar dacă omul n-a ales
 reserved = {}  # id -> când a fost dat prin /join
 snapshot = {"live": None, "mode": "auto", "cameras": []}
 screen_time = {}  # id -> secunde petrecute live
@@ -96,7 +97,12 @@ def record_audio(start, end):
                 if any(start - 0.25 <= taken <= end + 0.25 for taken, _, _ in chunks)}
 
 
-recorder = Recorder(record_sources, record_audio)
+def record_boring(now):
+    """Momentele plictisitoare, mutate cu întârzierea cu care sunt redate (și înregistrate) cadrele."""
+    return [(a + delay, b + delay) for a, b in scene.boring(now)]
+
+
+recorder = Recorder(record_sources, record_audio, record_boring)
 
 
 def ingest(cam, jpeg, level, rtt, ip="webrtc"):
@@ -165,7 +171,8 @@ def tick(dt=0.0):
                            "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
         adapt([c["rtt"] for c in active if not c["weak"]], now)
         scores = {c["id"]: c["score"] for c in active}
-        live = editor.step(scores, {c["id"]: c["face"] for c in active}, wide, now)
+        wide_now = wide if wide is not None else wide_guess if wide_guess in scores else None
+        live = editor.step(scores, {c["id"]: c["face"] for c in active}, wide_now, now)
         if manual in scores:
             live = manual
         if live is not None:
@@ -173,7 +180,7 @@ def tick(dt=0.0):
         for c in active:
             c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
         snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
-                    "wide": wide, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
+                    "wide": wide_now, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
 
 
 def direct():
@@ -190,8 +197,9 @@ def analyze_faces():
 
     Cu multe camere, fiecare e analizată mai rar, dar nimic nu se adună în coadă.
     """
+    global wide_guess
     try:
-        from ai.face import analyze
+        from ai.face import features
     except ModuleNotFoundError as e:
         if e.name != "ai.face":
             print("Analiza feței e oprită, lipsește:", e.name)
@@ -206,14 +214,15 @@ def analyze_faces():
             for cam, jpeg, stamp in new:
                 if cam not in running:
                     done[cam] = stamp
-                    running[cam] = workers[cam % len(workers)].submit(analyze, cam, jpeg)
+                    running[cam] = workers[cam % len(workers)].submit(features, cam, jpeg), stamp
         except RuntimeError:  # serverul se oprește
             return
-        for cam, job in list(running.items()):
+        for cam, (job, stamp) in list(running.items()):
             if job.done():
                 del running[cam]
                 try:
-                    value = min(1.0, max(0.0, float(job.result())))
+                    value = scene.add(cam, stamp, job.result())  # stamp = când a sosit cadrul, ca și sunetul
+                    wide_guess = next(iter(scene.wide_cams()), None)
                 except Exception as e:
                     print(f"ai.face, camera {cam}: {e!r}")
                     time.sleep(1)
@@ -285,12 +294,15 @@ class Handler(BaseHTTPRequestHandler):
                     "credential": os.environ.get("TURN_PASSWORD", "regizor-turn"),
                 })
             return self.reply({"iceServers": ice_servers})
+        if path == "/debug/scene":  # pentru reglat pragurile: fiecare față cu p, L, S, V, reacție
+            return self.reply(scene.snapshot())
         if path == "/join":  # linkul unic pentru telefoane; ?wide=1 pentru cadrul larg
             global wide
             query = parse_qs(urlparse(self.path).query)
             cam = join()
             if "wide" in query:
                 wide = cam
+                scene.set_wide(wide)
             page = "camera-rtc" if "rtc" in query else "camera"
             self.send_response(302)
             self.send_header("Location", f"/{page}?cam={cam}")
@@ -349,6 +361,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"ok": True})
         if url.path == "/wide" and cam.isdigit():  # cam=0: fără cadru larg
             wide = int(cam) or None
+            scene.set_wide(wide)
             return self.reply({"ok": True})
         if not cam.isdigit():
             return self.reply({"error": "cam must be a number"}, status=400)
