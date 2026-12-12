@@ -3,3 +3,4 @@
 - Testat: autotest (`python -m ai.face poza.jpg`) și serverul cu cadre trimise prin `curl`. Nu e testat încă cu telefoane și oameni care vorbesc.
 - Victor: pe Mac trebuie `pip install -r requirements.txt` (MediaPipe 1.4.0, merge și pe Python 3.14). Fără el, serverul merge mai departe doar pe voce. Modelul `ai/face_landmarker.task` (3,7 MB) e în repo, ca să meargă fără internet.
 - Urmează: reglez pragurile (`FULL_MOTION` în `face.py`, `HOLD`/`MIN_SCORE`/`MARGIN` în `director.py`) la testul cu telefoanele.
+- WebRTC (WEBRTC.md, pașii 1–3): `rtc.py` + `test_rtc.py` gata și testate, inclusiv cap-coadă cu `server.py`. `rtt` e 0 pe calea WebRTC. Urmează: CPU cu 3 fluxuri 720p.
