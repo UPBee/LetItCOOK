@@ -28,6 +28,7 @@ state = cameras()
 assert state["live"] == 2 and state["mode"] == "manual"
 assert state["cameras"][1]["screen_time"] >= 0.5
 assert urlopen(base + "/live.jpg", timeout=5).read() == b"doi"
+assert urlopen(base + "/live.jpg?w=480", timeout=5).read() == b"doi"  # nu e JPEG: rămâne originalul
 post("/live?cam=auto")
 assert cameras()["mode"] == "auto"
 
@@ -142,7 +143,8 @@ def joined(path="/join"):
     return c.getresponse().getheader("Location")
 
 
-assert [joined() for _ in range(6)] == [f"/camera?cam={n}" for n in range(1, 7)]
+assert [joined() for _ in range(5)] == [f"/camera-rtc?cam={n}" for n in range(1, 6)]  # WebRTC implicit
+assert joined("/join?jpeg=1") == "/camera?cam=6"
 assert joined("/join?wide=1&rtc=1") == "/camera-rtc?cam=7" and server.wide == 7
 for n in range(1, 13):
     post(f"/frame?cam={n}&level=0.01", b"x")

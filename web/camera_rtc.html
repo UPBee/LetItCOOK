@@ -33,6 +33,34 @@ const VIDEO_PROFILES = [
 $('title').textContent = 'Camera ' + cam + ' · WebRTC';
 $('fallback').href = '/camera?cam=' + cam;
 const say = text => { $('status').textContent = text; };
+// Fără asta browserul pornește de la ~0,3 Mbps și, la prima aglomerare, micșorează imaginea
+// (în filmări ajungea la 320-480 px lățime, mărite apoi la 1080p).
+const VIDEO_KBPS = 6000;
+
+function wantBitrate(sdp) {
+  // b=AS (Chrome) și b=TIAS (Safari) pe secțiunea video; start mai sus pentru Chrome.
+  return sdp.replace(/(m=video[^\r\n]*\r?\n(?:[^m][^\r\n]*\r?\n)*?c=[^\r\n]*\r?\n)(?!b=)/,
+    `$1b=AS:${VIDEO_KBPS}\r\nb=TIAS:${VIDEO_KBPS * 1000}\r\n`)
+    .replace(/^(a=fmtp:\d+ (?:.*;)?(?:profile-level-id|level-asymmetry-allowed|max-fs)[^\r\n]*)$/gm,
+      `$1;x-google-start-bitrate=2500;x-google-max-bitrate=${VIDEO_KBPS}`);
+}
+
+async function keepResolution(peer) {
+  // Când rețeaua nu ajunge: păstrăm rezoluția și scădem din cadre pe secundă.
+  for (const sender of peer.getSenders()) {
+    if (sender.track?.kind !== 'video') continue;
+    sender.track.contentHint = 'detail';
+    try {
+      const p = sender.getParameters();
+      if (!p.encodings?.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = VIDEO_KBPS * 1000;
+      p.encodings[0].maxFramerate = 30;
+      p.encodings[0].scaleResolutionDownBy = 1;
+      p.degradationPreference = 'maintain-resolution';
+      await sender.setParameters(p);
+    } catch (e) { console.warn('setParameters', e); }
+  }
+}
 
 async function openCamera(index = profileIndex) {
   stream?.getTracks().forEach(t => t.stop());
@@ -101,7 +129,8 @@ async function connect() {
     });
     const answer = await res.json();
     if (!res.ok) throw new Error(answer.error);
-    await peer.setRemoteDescription(answer);
+    await peer.setRemoteDescription({ type: answer.type, sdp: wantBitrate(answer.sdp) });
+    await keepResolution(peer);
     connectingSince = Date.now();
     setTimeout(() => {
       if (peer === pc && !['connected', 'completed'].includes(peer.iceConnectionState)) {
@@ -128,6 +157,7 @@ async function flip() {
     await openCamera(profileIndex);
     // înlocuim pistele fără să refacem conexiunea
     for (const sender of pc.getSenders()) await sender.replaceTrack(stream.getTracks().find(t => t.kind === sender.track?.kind) || null);
+    await keepResolution(pc);
   } catch (e) { say('Eroare cameră: ' + e.message); }
 }
 

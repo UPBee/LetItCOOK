@@ -14,11 +14,16 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import ProcessPoolExecutor
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from ai import director, scene
+from ai import director
+try:
+    from ai import scene  # cere numpy; fără .venv serverul merge fără analiza feței
+except ModuleNotFoundError:
+    scene = None
 from montage import Editor
 from recorder import FILES, Recorder
 
@@ -84,6 +89,34 @@ def frame_at(cam):
     return next((jpeg for taken, jpeg in reversed(frames) if taken <= target), frames[0][1])
 
 
+def jpeg_size(jpeg):
+    """(lățime, înălțime) din antetul JPEG, fără să decodăm imaginea."""
+    i = 2
+    while i + 9 < len(jpeg) and jpeg[i] == 0xFF:
+        marker, length = jpeg[i + 1], int.from_bytes(jpeg[i + 2:i + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(jpeg[i + 7:i + 9], "big"), int.from_bytes(jpeg[i + 5:i + 7], "big")
+        i += 2 + length
+    return None
+
+
+@lru_cache(maxsize=64)
+def preview(jpeg, width, quality):
+    """Cadrul micșorat pentru regie: pe alt laptop, JPEG-urile 1080p umplu Wi-Fi-ul telefoanelor."""
+    size = jpeg_size(jpeg)
+    if not size or size[0] <= width:
+        return jpeg
+    try:
+        import cv2
+        import numpy as np
+    except ImportError:
+        return jpeg  # fără .venv trimitem originalul
+    image = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_REDUCED_COLOR_2 if size[0] >= 2 * width else cv2.IMREAD_COLOR)
+    height = round(image.shape[0] * width / image.shape[1])
+    ok, small = cv2.imencode(".jpg", cv2.resize(image, (width, height), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, quality])
+    return small.tobytes() if ok else jpeg
+
+
 def record_sources():
     shot = snapshot
     jpegs = {c["id"]: frame_at(c["id"]) for c in shot["cameras"]}
@@ -111,6 +144,8 @@ def begin_audio_recording(start):
 
 def record_boring(now):
     """Momentele plictisitoare, mutate cu întârzierea cu care sunt redate (și înregistrate) cadrele."""
+    if scene is None:
+        return []
     return [(a + delay, b + delay) for a, b in scene.boring(now)]
 
 
@@ -138,7 +173,10 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
         frames = old["frames"] if old else deque(maxlen=24)  # ~3 s
         frames.append((now - rtt / 2000, jpeg))  # momentul aproximativ al filmării
         smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
-        cameras[cam] = {"jpeg": jpeg, "voice": voice, "time": now, "rtt": smooth, "frames": frames}
+        size = jpeg_size(jpeg)
+        if old and size != old.get("size"):
+            print(f"camera {cam}: rezoluția primită s-a schimbat {old.get('size')} -> {size}")
+        cameras[cam] = {"jpeg": jpeg, "voice": voice, "time": now, "rtt": smooth, "frames": frames, "size": size}
 
 
 def ingest_audio(cam, samples, sample_rate, taken):
@@ -182,7 +220,8 @@ def tick(dt=0.0):
             if weak:
                 score = 0.0  # regia nu trece pe o cameră care sacadează
             active.append({"rtt": round(c["rtt"]), "weak": weak, "mic": mic, "id": cam, "voice": c["voice"], "face": face, "score": score, "age": age,
-                           "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000})
+                           "conflict": now - conflicts.get(cam, -STALE_MS) < STALE_MS / 1000,
+                           "res": "x".join(map(str, c["size"])) if c.get("size") else None})
         adapt([c["rtt"] for c in active if not c["weak"]], now)
         scores = {c["id"]: c["score"] for c in active}
         wide_now = wide if wide is not None else wide_guess if wide_guess in scores else None
@@ -214,6 +253,8 @@ def analyze_faces():
     global wide_guess
     try:
         from ai.face import features
+        if scene is None:
+            raise ModuleNotFoundError(name="numpy")
     except ModuleNotFoundError as e:
         if e.name != "ai.face":
             print("Analiza feței e oprită, lipsește:", e.name)
@@ -318,14 +359,15 @@ class Handler(BaseHTTPRequestHandler):
                 })
             return self.reply({"iceServers": ice_servers})
         if path == "/debug/scene":  # pentru reglat pragurile: fiecare față cu p, L, S, V, reacție
-            return self.reply(scene.snapshot())
+            return self.reply(scene.snapshot() if scene else {})
         if path == "/join":  # linkul unic pentru telefoane; ?wide=1 pentru cadrul larg
             global wide
             query = parse_qs(urlparse(self.path).query)
             cam = join()
             if "wide" in query:
                 wide = cam
-                scene.set_wide(wide)
+                if scene:
+                    scene.set_wide(wide)
             # WebRTC este calea normală: numai ea transportă sunetul real.
             # JPEG rămâne fallback explicit pentru telefoane/browser-e incompatibile.
             page = "camera" if "jpeg" in query else "camera-rtc"
@@ -345,14 +387,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.download(file, mimetypes.guess_type(path)[0] or "application/octet-stream")
         if path == "/cameras":
             return self.reply(snapshot)
-        if path == "/live.jpg":  # imaginea "de regie": mereu camera live
-            jpeg = frame_at(live)
-            if jpeg:
-                return self.reply(jpeg, "image/jpeg")
-        if path.startswith("/frame/") and path.endswith(".jpg"):
+        if path == "/live.jpg" or path.startswith("/frame/") and path.endswith(".jpg"):
+            # /live.jpg = mereu camera live; ?w=1280&q=75 dă o copie micșorată (implicit: originalul)
             cam = path[len("/frame/"):-len(".jpg")]
-            jpeg = frame_at(int(cam)) if cam.isdigit() else None
+            jpeg = frame_at(live) if path == "/live.jpg" else frame_at(int(cam)) if cam.isdigit() else None
             if jpeg:
+                query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                width = query.get("w", "")
+                if width.isdigit() and 64 <= int(width) < 4096:
+                    quality = int(query["q"]) if query.get("q", "").isdigit() else 75
+                    jpeg = preview(jpeg, int(width), max(30, min(95, quality)))
                 return self.reply(jpeg, "image/jpeg")
         self.reply({"error": "not found"}, status=404)
 
@@ -386,7 +430,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply({"ok": True})
         if url.path == "/wide" and cam.isdigit():  # cam=0: fără cadru larg
             wide = int(cam) or None
-            scene.set_wide(wide)
+            if scene:
+                scene.set_wide(wide)
             return self.reply({"ok": True})
         if not cam.isdigit():
             return self.reply({"error": "cam must be a number"}, status=400)
