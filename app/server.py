@@ -282,6 +282,32 @@ def tick(dt=0.0):
                     "wide": wide_now, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
 
 
+def cut_reason(cam, t, d):
+    """Motivul cadrului din emisie pentru /regie. Imediat după o tăietură, why() spune des doar „rămâne cel puțin
+    2 s”, deși s-a tăiat pentru că cineva vorbea sau urma să vorbească: atunci arătăm motivul tăieturii.
+    Se apelează sub lock (editor se schimbă în tick)."""
+    reason = editor.why(cam, t, d)
+    if reason.get("rule") != "minim":
+        return reason
+    import ai.edit as rules
+    full = int(round(rules.MIN_SHOT / rules.DT))     # ca why() să nu mai răspundă „minim”
+    start = t - d * rules.DT                          # momentul tăieturii
+    first = editor.why(cam, start, full)
+    if first.get("rule") in ("vorbeste", "incepe", "reactie"):
+        return first
+    # regizorul vede înainte: poate a trecut din timp pe cineva care vorbește mai încolo, cât rămâne pe camera asta
+    # în planul lui (ca să nu taie de două ori: larg, apoi înapoi)
+    until = t + rules.MIN_SHOT + rules.SHIFT
+    for when, planned, _ in getattr(editor, "plan", []):
+        if planned != cam:
+            break
+        until = max(until, when)
+    for when, sample in editor.samples:
+        if t < when <= until and (sample[0].get(cam) or 0.0) >= rules.TALKING:
+            return {"rule": "incepe", "text": f"pe CAM {cam} urmează să vorbească în {when - t:.1f} s: trece din timp"}
+    return reason
+
+
 def regie():
     """Pentru pagina /regie: ce vede regizorul acum, ce e în emisie, ce plănuiește și de ce."""
     now = time.monotonic()
@@ -292,7 +318,7 @@ def regie():
         if plan or getattr(editor, "committed", None):
             if editor.committed:
                 t, cam, d = editor.committed
-                reason = editor.why(cam, t, d)
+                reason = cut_reason(cam, t, d)
             nxt = editor.upcoming()
     out = {"lag": round(lag, 2), "mode": shot.get("mode"), "live": shot.get("live"), "wide": shot.get("wide"),
            "window": BRAIN_SECONDS, "rules": {}, "reason": None, "next": None, "cams": [], "plan": []}
