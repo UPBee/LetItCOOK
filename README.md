@@ -3,7 +3,7 @@
 <h1 align="center">PatriCut · Shoot now. Edit already.</h1>
 
 <p align="center">
-Phones become a multi-camera studio. An AI director cuts to whoever is speaking, live,<br>
+Every camera on set feeds one place. An AI director cuts to whoever is speaking, live,<br>
 and when the shoot ends you already have the video and an editor-ready Premiere / DaVinci project.
 </p>
 
@@ -13,7 +13,7 @@ and when the shoot ends you already have the video and an editor-ready Premiere 
 <a href="https://clenci21.github.io/hackstage-hackathon/#demo"><b>▶ Live demo (video)</b></a>
 </p>
 
-<p align="center"><img src="site/assets/dashboard.jpg" alt="PatriCut Studio: three phone cameras, the program monitor and the director inspector"></p>
+<p align="center"><img src="site/assets/dashboard.jpg" alt="PatriCut Studio: every camera, the program monitor and the director"></p>
 
 <table>
 <tr>
@@ -22,7 +22,7 @@ and when the shoot ends you already have the video and an editor-ready Premiere 
 </tr>
 </table>
 
-**How it works:** phones join with a link (WebRTC, 1080p + mic) → faces (YuNet, MediaPipe) → AI director (Light-ASD lip + voice, Viterbi plan 5 s ahead) → live cut recorded in sync → export MP4, vertical 9:16, Premiere XML, DaVinci EDL and markers.
+**How it works:** every camera and microphone on set → PatriCut sees who is talking → the AI director cuts live, a few seconds ahead → when filming ends: the finished video, a vertical cut and the Premiere / DaVinci project.
 
 ---
 
