@@ -17,7 +17,7 @@ from xml.sax.saxutils import escape
 
 from montage import refine
 
-FPS = 15
+FPS = 30
 SIZE = (1280, 720)
 ROOT = Path(__file__).parent / "recordings"
 

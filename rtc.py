@@ -11,7 +11,7 @@ import numpy as np
 from aiortc import RTCPeerConnection, RTCSessionDescription
 from aiortc.mediastreams import MediaStreamError
 
-FPS = 12          # păstrăm CPU-ul disponibil pentru 3 fluxuri și AI
+FPS = 30          # video fluid; ai.face poate sări cadre separat dacă rămâne în urmă
 JPEG_QUALITY = 88 # WebRTC -> JPEG pentru dashboard, AI și recorder HD
 OFFER_TIMEOUT = 15
 

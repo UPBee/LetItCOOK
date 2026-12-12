@@ -38,8 +38,8 @@ FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru v
 RESERVE = 60  # secunde cât un număr dat prin /join rămâne al acelui telefon
 
 # sincronizare: toate camerele sunt redate cu aceeași întârziere, după cea mai lentă
-MIN_DELAY, MAX_DELAY = 0.3, 1.0  # secunde
-JITTER = 0.25                    # rezervă peste drumul telefon -> server
+MIN_DELAY, MAX_DELAY = 0.15, 0.6 # secunde; sincronizare fără senzația de video întârziat
+JITTER = 0.08                    # rezervă mică peste drumul telefon -> server
 WEAK_RTT = 1200                  # ms; peste atât camera e "slabă" și nu le mai trage pe celelalte
 # calitatea cerută tuturor telefoanelor, aleasă după cel mai mare ping
 PROFILES = {
