@@ -42,7 +42,13 @@ async function openCamera() {
 async function connect() {
   clearTimeout(retry);
   pc?.close();
-  const peer = pc = new RTCPeerConnection({ iceServers: [] });  // aceeași rețea: fără STUN
+  // TURN este livrat de server: pe telefon funcționează și când UDP direct este blocat.
+  let config = { iceServers: [] };
+  try {
+    const configRes = await fetch('/rtc-config', { cache: 'no-store' });
+    if (configRes.ok) config = await configRes.json();
+  } catch (_) {}
+  const peer = pc = new RTCPeerConnection(config);
   stream.getTracks().forEach(track => peer.addTrack(track, stream));
   peer.createDataChannel('control').onmessage = e => { if (e.data === 'flip') flip(); };
   peer.onconnectionstatechange = () => {

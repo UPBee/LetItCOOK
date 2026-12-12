@@ -6,7 +6,9 @@ Regizor automat cu camere de telefon. Planul și contractul API: `PLAN.md`.
 
 1. Mac-ul și telefoanele pe același hotspot.
 2. Prima dată: `python3 -m venv .venv && .venv/bin/pip install -r requirements.txt`
-   Apoi: `.venv/bin/python server.py` (fără pachete, `python3 server.py` merge doar pe voce)
+   Pentru telefoane din rețele cu UDP blocat, instalați TURN o singură dată: `brew install coturn`, apoi porniți-l din rădăcina proiectului: `/opt/homebrew/opt/coturn/bin/turnserver -c turnserver.conf -n`.
+   În alt terminal porniți aplicația cu `TURN_URLS='turn:IP_MAC:3478?transport=udp,turn:IP_MAC:3478?transport=tcp' TURN_USERNAME='regizor' TURN_PASSWORD='regizor-turn' .venv314/bin/python server.py`.
+   Fără TURN: `.venv/bin/python server.py` (fără pachete, `python3 server.py` merge doar pe voce)
 3. Pe Mac: `https://localhost:8443/`
 4. Pe fiecare telefon: adresa „Telefon 1/2/3” afișată de server. Acceptați avertismentul de certificat, apoi „Pornește camera”.
 

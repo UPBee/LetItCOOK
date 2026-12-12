@@ -33,7 +33,7 @@ def command(cam: int, text: str) -> bool:      # trimite "flip" pe data channel;
 ```
 
 Semnalizare: `POST /offer?cam=1`, corp JSON `{"sdp": "...", "type": "offer"}`, răspuns la fel cu `answer`.
-Fără STUN/TURN (aceeași rețea). Telefonul așteaptă terminarea ICE gathering înainte să trimită oferta.
+Telefonul așteaptă terminarea ICE gathering înainte să trimită oferta. Pentru rețele în care UDP direct este blocat, serverul poate porni coturn și seta `TURN_URLS`, `TURN_USERNAME`, `TURN_PASSWORD`; pagina citește automat `/rtc-config`, iar aiortc folosește aceeași configurație.
 Data channel: îl creează telefonul, cu numele `control`.
 
 ## Cine ce face
