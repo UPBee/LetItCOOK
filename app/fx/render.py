@@ -5,6 +5,7 @@ draw(image_bgr, events, t) -> image: pură, o folosește și exportul offline.
 Ordine: lost (zoom) -> blur -> logo -> sticker -> caption -> bleep.
 Test: .venv/bin/python -m fx.render
 """
+import os
 import time
 import unicodedata
 from pathlib import Path
@@ -30,6 +31,8 @@ _fonts = {}
 _pngs = {}
 _outl = {}
 _last_err = 0.0
+GROUPS = {"caption": "captions", "blur": "censor", "bleep": "censor", "lost": "edits", "logo": "edits", "sticker": "edits"}
+enabled = {g: g not in os.environ.get("FX_OFF", "").replace(" ", "").split(",") for g in ("captions", "censor", "edits")}
 
 
 def _font(size):
@@ -256,7 +259,7 @@ def draw(image, events, t):
 def apply(jpeg, cam, t, quality=88):
     global _last_err
     try:
-        events = [e for e in timeline.at(cam, t) if e["kind"] in KINDS]
+        events = [e for e in timeline.at(cam, t) if e["kind"] in KINDS and enabled[GROUPS[e["kind"]]]]
         if not events:
             return jpeg
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)

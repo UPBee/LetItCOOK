@@ -30,6 +30,13 @@ def main():  # spawn re-importă acest fișier în worker: fără cod la nivel d
     server.fx_timeline.add("caption", None, now - 10, now + 100, data={"text": "salut test"})
     fx, raw = get("/live.jpg"), get("/live.jpg?fx=0")
     assert raw == jpeg and fx != jpeg and fx[:2] == b"\xff\xd8"
+    post = lambda q: json.loads(urlopen(base + "/fx?" + q, data=b"", timeout=10).read())
+    cap = get("/live.jpg")
+    assert post("censor=0")["enabled"]["censor"] is False  # rămâne doar caption-ul
+    assert post("captions=0")["enabled"]["captions"] is False and json.loads(get("/fx"))["enabled"]["captions"] is False
+    assert get("/live.jpg") == jpeg and cap != jpeg  # captions off: octeți bruți
+    assert post("captions=1")["enabled"]["captions"] is True and get("/live.jpg") != jpeg
+    assert post("censor=1")["enabled"] == {"captions": True, "censor": True, "edits": True}
     assert get("/frame/1.jpg?fx=0") == jpeg and get("/frame/1.jpg") != jpeg
     small = cv2.imdecode(np.frombuffer(get("/live.jpg?w=320"), np.uint8), cv2.IMREAD_COLOR)
     assert small.shape[1] == 320  # efectele, apoi micșorarea

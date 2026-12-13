@@ -618,7 +618,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/fx":
             if not fx_engine:
                 return self.reply({"events": [], "status": {"off": FX_OFF}})
-            return self.reply({"events": fx_timeline.recent(30), "status": fx_engine.status()})
+            return self.reply({"events": fx_timeline.recent(30), "status": fx_engine.status(), "enabled": fx_render.enabled})
         if path == "/cameras":
             return self.reply(snapshot)
         if path == "/live.jpg" or path.startswith("/frame/") and path.endswith(".jpg"):
@@ -666,6 +666,13 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 manual = None if cam == "auto" else int(cam)
             return self.reply({"ok": True})
+        if url.path == "/fx":
+            if not fx_render:
+                return self.reply({"off": FX_OFF}, status=404)
+            for g in fx_render.enabled:
+                if query.get(g) in ("0", "1"):
+                    fx_render.enabled[g] = query[g] == "1"
+            return self.reply({"enabled": fx_render.enabled})
         if url.path == "/wide" and cam.isdigit():  # cam=0: fără cadru larg
             wide = int(cam) or None
             if scene:
