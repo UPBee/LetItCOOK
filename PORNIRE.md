@@ -45,3 +45,13 @@ WebRTC încearcă Full HD `1920×1080/30fps`; dacă telefonul nu oferă profilul
 
 Dacă macOS întreabă dacă Python poate primi conexiuni, alegeți „Allow”.
 Oricine din aceeași rețea poate vedea camerele, deci folosiți hotspotul vostru.
+
+## Model românesc pentru subtitrări (GPU)
+
+Pe GPU subtitrările folosesc `eek/whisper-turbo-ro-en` (Whisper turbo adaptat pe română, licență MIT). Modelul cere cont Hugging Face:
+1. `.venv\Scripts\huggingface-cli login` (token cu drept de citire de la huggingface.co/settings/tokens).
+2. Deschideți https://huggingface.co/eek/whisper-turbo-ro-en și acceptați termenii.
+3. Reporniți serverul. Prima pornire descarcă ~820 MB. Verificați în terminal că NU apare linia de mai jos și că `GET /fx` arată `eek/whisper-turbo-ro-en` la model (linia `[fx]` de la start arată numele dinainte de încărcare, nu e o dovadă).
+
+Fără login sau fără internet scrie o linie `transcribe: modelul românesc ... Folosesc large-v3.` și continuă cu large-v3.
+Reglaje: `WHISPER_MODEL=large-v3` forțează modelul standard; `WHISPER_CONTEXT=0` oprește promptul de context (dacă sare propoziții).

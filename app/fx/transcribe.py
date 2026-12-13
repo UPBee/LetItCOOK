@@ -28,8 +28,13 @@ _BRANDS = "Lidl, Lay's, Coca-Cola, Selly, eMAG, Beach Please"
 # <|startofprev|>); hotwords sunt ignorate DOAR cu prefix, pe care nu-l folosim.
 _CPU = {"model": "base", "compute": "int8", "beam": 1, "window": 8.0, "ctx_words": 0,
         "hotwords": _BRANDS + ", pula, pizda, muie, futu-ți, curva, bulangiu, coaie, căcat", "vad": None}
-_CUDA = {"model": "large-v3", "compute": "float16", "beam": 5, "window": 15.0, "ctx_words": 25,
+_CUDA = {"model": "eek/whisper-turbo-ro-en", "compute": "int8_float16", "beam": 5, "window": 15.0, "ctx_words": 25,
          "hotwords": _BRANDS, "vad": {"min_silence_duration_ms": 500, "speech_pad_ms": 200}}
+# Modelul românesc (MIT, gated pe Hugging Face: huggingface-cli login + accept termeni): repo -> (subfolder CTranslate2, revizie).
+# Cardul cere condition_on_previous_text=False și suppress_blank=False (altfel "Mulțumesc pentru vizionare!" pe liniște).
+_KNOWN = {"eek/whisper-turbo-ro-en": ("ctranslate2-int8", "ft-w12")}
+# WHISPER_CONTEXT = nr. de cuvinte din initial_prompt (0 = oprit, dacă modelul sare propoziții); None = implicit per dispozitiv.
+CTX = os.environ.get("WHISPER_CONTEXT")
 _cfg = dict(_CPU)   # înlocuit în _load()
 _HALLU = re.compile(r"mul[tț]umesc pentru vizion|thanks? for watching|thank you for watching|"
                     r"subtitr|amara\.org|abonea[zț]i-?v[aă]|subscribe|like and subscribe|^\W*you\W*$", re.I)
@@ -67,7 +72,8 @@ def add_audio(cam, taken, samples, sample_rate):
 
 def _name():
     """Modelul ales: WHISPER_MODEL, altfel large-v3 pe CUDA și base pe procesor.
-    CUDA (large-v3 float16, ~3-4 GB VRAM): nemăsurat, fără GPU în dezvoltare; nu turbo, decodorul tăiat e mai slab pe română.
+    CUDA: eek/whisper-turbo-ro-en (large-v3-turbo fine-tunat pe română, WER ro 7.2 vs 12.1 large-v3 după autor, neverificat de noi);
+    dacă nu se poate descărca, cade pe large-v3 float16 (~3-4 GB VRAM). Nemăsurat, fără GPU în dezvoltare.
     Cifrele de mai jos sunt doar CPU:
     Măsurat pe CPU aarch64 (int8, fereastră 8 s, română TTS, 13 propoziții, beam 1): WER-ish / înjurături / s per fereastră / RAM
       tiny 0.62 / 3 din 8 / 1.5 s / 0.4 GB;  base 0.47 (0.40 cu hotwords) / 5 din 8 / 2.9 s / 0.6 GB;
@@ -144,15 +150,37 @@ def _key(t):
     return re.sub(r"\W+", "", t.lower())
 
 
+def _resolve(name):
+    """Repo cunoscut -> calea locală a subfolderului CTranslate2 (descarcă o dată); altfel numele rămâne."""
+    if name not in _KNOWN:
+        return name
+    from huggingface_hub import snapshot_download
+    sub, rev = _KNOWN[name]
+    return snapshot_download(name, revision=rev, allow_patterns=[sub + "/*"]) + "/" + sub
+
+
 def _load(name=None):
     import ctranslate2
     from faster_whisper import WhisperModel
     cuda = ctranslate2.get_cuda_device_count() > 0
+    dev = "cuda" if cuda else "cpu"
     _cfg.update(_CUDA if cuda else _CPU)
+    if CTX is not None:
+        _cfg["ctx_words"] = int(CTX)
     name = name or _name()
-    m = WhisperModel(name, device="cuda" if cuda else "cpu", compute_type=_cfg["compute"],
-                     cpu_threads=os.cpu_count() or 4)
-    _st.update(model=name, device="cuda" if cuda else "cpu")
+    kw = {"device": dev, "cpu_threads": os.cpu_count() or 4}
+    try:
+        # modelele CT2 int8 ale repo-urilor cunoscute: int8_float16 pe GPU, int8 pe CPU; large-v3 etc.: setarea dispozitivului
+        comp = (_cfg["compute"] if cuda else "int8") if name in _KNOWN else ("float16" if cuda else "int8")
+        m = WhisperModel(_resolve(name), compute_type=comp, **kw)
+    except Exception as e:
+        if name not in _KNOWN:
+            raise
+        print(f"transcribe: modelul românesc {name} nu s-a putut descărca/încărcat ({type(e).__name__}) "
+              f"(cere login Hugging Face: huggingface-cli login + accept pe https://huggingface.co/{name}). Folosesc large-v3.")
+        name = "large-v3"
+        m = WhisperModel(name, compute_type="float16" if cuda else "int8", **kw)
+    _st.update(model=name, device=dev)
     return m
 
 
@@ -164,7 +192,7 @@ def _transcribe(model, y, t0, cam, context=""):
                                   beam_size=_cfg["beam"],
                                   condition_on_previous_text=False, temperature=0.0,
                                   language=None if LANG == "auto" else LANG, hotwords=hw or None,
-                                  initial_prompt=context or None,
+                                  initial_prompt=context or None, suppress_blank=_st["model"] not in _KNOWN,
                                   max_new_tokens=100)  # fără acesta o buclă de repetiție ("e a fără, e a fără...") a blocat 25 s
     lang = info.language if info.language in ("ro", "en") else ("ro" if info.language == "ro" else "en")
     out = []
@@ -242,8 +270,72 @@ def start(on_words):
     threading.Thread(target=_loop, args=(on_words,), daemon=True, name="transcribe").start()
 
 
+def _selftest_ro():
+    """Fără descărcări: resolve/fallback/suppress_blank/WHISPER_CONTEXT cu falsuri."""
+    import contextlib
+    import io
+    import sys
+    import types
+    import ctranslate2
+    import faster_whisper
+    import huggingface_hub
+    R = "eek/whisper-turbo-ro-en"
+    calls, loads = [], []
+
+    class FakeWM:
+        def __init__(self, path, **kw):
+            loads.append((path, kw.get("compute_type")))
+            if self.fail and path != "large-v3":
+                raise RuntimeError("GatedRepoError")
+        fail = False
+
+        def transcribe(self, y, **kw):
+            calls.append(kw)
+            return [], types.SimpleNamespace(language="ro")
+
+    saved = (ctranslate2.get_cuda_device_count, huggingface_hub.snapshot_download, faster_whisper.WhisperModel,
+             dict(_st), dict(_cfg), os.environ.get("WHISPER_MODEL"), globals()["CTX"])
+    try:
+        ctranslate2.get_cuda_device_count = lambda: 1
+        faster_whisper.WhisperModel = FakeWM
+        os.environ.pop("WHISPER_MODEL", None)
+
+        def snap(repo, **kw):
+            calls.append((repo, kw))
+            if FakeWM.fail:
+                raise RuntimeError("GatedRepoError")
+            return "/snap"
+        huggingface_hub.snapshot_download = snap
+        m = _load()
+        assert calls[0] == (R, {"revision": "ft-w12", "allow_patterns": ["ctranslate2-int8/*"]}), calls
+        assert loads[-1] == ("/snap/ctranslate2-int8", "int8_float16") and status()["model"] == R, loads
+        calls.clear()
+        _transcribe(m, None, 0, 1)
+        assert calls[0]["suppress_blank"] is False
+        FakeWM.fail = True
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            m = _load()
+        assert buf.getvalue().count("\n") == 1 and "large-v3" in buf.getvalue(), buf.getvalue()
+        assert loads[-1] == ("large-v3", "float16") and status()["model"] == "large-v3"
+        calls.clear()
+        _transcribe(m, None, 0, 1)
+        assert calls[0]["suppress_blank"] is True
+        globals()["CTX"] = "0"
+        _load()
+        assert _cfg["ctx_words"] == 0
+    finally:
+        (ctranslate2.get_cuda_device_count, huggingface_hub.snapshot_download, faster_whisper.WhisperModel) = saved[:3]
+        _st.clear(); _st.update(saved[3]); _cfg.clear(); _cfg.update(saved[4])
+        if saved[5]:
+            os.environ["WHISPER_MODEL"] = saved[5]
+        globals()["CTX"] = saved[6]
+    print("ro selftest ok")
+
+
 def _test():
     import sys
+    _selftest_ro()
     import av
     S = "/tmp/claude-1000/s/293033130241/scratchpad/jfk.flac"
     os.environ["WHISPER_MODEL"] = "base"
