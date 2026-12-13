@@ -1,5 +1,7 @@
 <!-- Prezentarea e aici, în README. Imaginile secțiunilor se fac din site/index.html: după ce schimbați textele acolo, rulați  python site/readme/make.py -->
 
+> **LetItCOOK is a live multi-camera editor.** You film live, and in real time it cuts between cameras, bleeps the swearing and puts a brand's logo on screen when you say it. **Shoot now. Edit already.**
+
 <img src="site/readme/01-hero.jpg" width="100%" alt="LetItCOOK, live multi-camera editor. You film live, on every camera. The AI agent cuts between them, bleeps the swearing, blurs anything obscene and puts a brand's logo on screen the moment you say it.">
 
 <h3 align="center">LetItCOOK is a live multi-camera editor.</h3>
