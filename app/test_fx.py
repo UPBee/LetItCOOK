@@ -78,7 +78,7 @@ def main():  # spawn re-importă acest fișier în worker: fără cod la nivel d
     server.tick(0.1)
     assert server.hot_cams() == {1, 2}
 
-    # "lost" pe camera ne-live: taie pe ea cât ține evenimentul; /live manual câștigă
+    # "lost" nu schimbă camera; /live manual câștigă
     server.manual = None
     server.fx_timeline.clear()
     for cam in (1, 2):
@@ -87,8 +87,7 @@ def main():  # spawn re-importă acest fișier în worker: fără cod la nivel d
     server.fx_timeline.add("lost", 2, now - server.delay - 0.5, now + 5)
     server.tick(0.1)
     cams = json.loads(get("/cameras"))
-    assert cams["live"] == 2 and cams["override"] == "lost", cams
-    assert json.loads(get("/brain"))["reason"]["rule"] == "lost"
+    assert cams["override"] is None, cams  # "lost" nu mai taie camera: decide doar regia
     server.manual = 1
     server.tick(0.1)
     assert json.loads(get("/cameras"))["live"] == 1  # manualul câștigă

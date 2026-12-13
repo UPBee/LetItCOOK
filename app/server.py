@@ -304,11 +304,6 @@ def tick(dt=0.0):
         override = None
         if manual in scores:
             live = manual
-        elif fx_timeline and fx_render.enabled["edits"]:  # "pare pierdut" activ la cadrul servit acum: taie pe el
-            lost = next((cam for cam in scores if any(e["kind"] == "lost" and e["cam"] == cam
-                                                     for e in fx_timeline.at(cam, now - delay))), None)
-            if lost is not None:
-                live, override = lost, "lost"
         if live is not None:
             screen_time[live] = screen_time.get(live, 0.0) + dt
         for c in active:
@@ -394,8 +389,6 @@ def regie():
             out["next"] = {"in": round(nxt[0] - (now - lag), 1), "cam": nxt[1], **nxt[2]}
     elif shot.get("mode") == "manual":
         out["reason"] = {"rule": "manual", "text": f"ai ales tu CAM {shot.get('live')} (MANUAL)"}
-    if shot.get("override") == "lost":
-        out["reason"] = {"rule": "lost", "text": f"CAM {shot.get('live')}: cineva pare pierdut (tăiere automată)"}
     return out
 
 

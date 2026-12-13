@@ -22,21 +22,23 @@ BLUR_IOU = 0.15          # suprapunere minimă ca două cutii să fie "aceeași 
 # --- sticker / arătat
 THUMB_FOR, THUMB_COOLDOWN = 1.5, 5.0
 POINT_KEEP = 15.0        # s: cât ținem degetele arătătoare; Whisper e final abia după 3-5 s, deci trebuie să acoperim lag-ul
-POINT_MATCH = 2.0        # s: brandul și degetul se potrivesc dacă sunt la mai puțin de atât
+POINT_MATCH = 1.5        # s: brandul și degetul se potrivesc dacă sunt la mai puțin de atât
+POINT_CONFIRM, POINT_CLOSE = 0.6, 0.15   # deget arătător valid: văzut în >=2 probe în 0.6 s, aceeași cameră, vârfurile aproape
+BRAND_P = 0.6            # probabilitatea Whisper minimă a cuvintelor unui brand
 LOGO_AHEAD, LOGO_SIZE = 0.12, 0.18   # logo-ul stă la atât din cadru de vârf, în direcția degetului; lățime ca fracție din cadru
 LOGO_FOR, CORNER_FOR, CORNER_SIZE = 3.0, 2.5, 0.14
 LOGO_WITHOUT_POINT = False   # specificația: logo-ul apare unde arată omul; fără deget nu punem nimic (True = colț pe toate camerele)
 MONEY_FOR, MONEY_COOLDOWN = 1.5, 5.0
 # --- "pare pierdut" (lost)
-BASE_SECONDS, BASE_MIN = 30.0, 2.0   # repausul = mediana ultimelor 30 s; sub 2 s de istoric propriu folosim repausul altor fețe de pe cameră
-BROWS_UP = 0.15          # sprâncene peste repaus cu atât (0..1, blendshape) = ridicate
-YAW_OFF = 15.0           # grade: capul întors/înclinat față de repaus
-GAZE_OFF = 0.28          # privirea (gaze_x) departe de repaus cu atât
+BASE_SECONDS, BASE_MIN = 30.0, 3.0   # repausul = mediana ultimelor 30 s; o față rece (sub 3 s de istoric) nu e judecată
+BROWS_UP = 0.20          # sprâncene peste repaus cu atât (0..1, blendshape) = ridicate
+YAW_OFF = 20.0           # grade: capul întors/înclinat față de repaus
+GAZE_OFF = 0.35          # privirea (gaze_x) departe de repaus cu atât
 SPEAK_STD = 0.04         # abaterea standard a gurii (open) într-o secundă peste care omul vorbește: atunci nu e "pierdut"
-LOST_HOLD = 0.8          # s: expresia trebuie ținută atât
+LOST_HOLD = 1.2          # s: expresia trebuie ținută atât
 LOST_GAP = 0.4           # s: o pauză mai scurtă de atât în expresie nu o resetează
-LOST_FOR, LOST_COOLDOWN = 3.0, 8.0
-WARM_SAMPLES = 8         # un chip e judecat abia după atâtea mostre (și BASE_MIN s) de istoric: după tăietură repausul nu e cald
+LOST_FOR, LOST_COOLDOWN = 3.0, 15.0
+WARM_SAMPLES = 12        # un chip e judecat abia după atâtea mostre (și BASE_MIN s) de istoric: după tăietură repausul nu e cald
 JUMP_POS, JUMP_SIZE, JUMP_GAP = 0.25, 1.6, 2.0   # tăietură/față nouă: centrul sare cu atât din cadru, aria de atâtea ori, sau pauză > 2 s -> istoricul se șterge
 SMILE_UP = 0.25          # zâmbet/obraji peste repaus cu atât = zâmbește (și "lost" nu se declanșează)
 # --- râs pe față
@@ -225,21 +227,15 @@ def _med(h, i):
     return statistics.median(v) if v else None
 
 
-def _ref(cam, key, hist):
-    """Mostrele de repaus: ale feței dacă sunt calde; altfel (ID nou/după tăietură) ale celorlalte fețe calde de pe cameră; altfel None."""
-    if _warm(hist):
-        return hist
-    return [v for k, h in _hist.items() if k[0] == cam and k != key and _warm(h) for v in h] or None
-
-
 def _judge(cam, stamp, key, hist, box):
-    ref = _ref(cam, key, hist)
-    if not ref:
+    if not _warm(hist):  # față rece: nu o judecăm
         return
+    ref = hist
     cur = hist[-1]
     d = lambda i: None if cur[i] is None or _med(ref, i) is None else cur[i] - _med(ref, i)
     brows, yaw, gaze = d(1), d(2), d(3)
-    odd = ((brows or 0) > BROWS_UP or abs(yaw or 0) > YAW_OFF or abs(gaze or 0) > GAZE_OFF) \
+    cues = (brows or 0) > BROWS_UP, abs(yaw or 0) > YAW_OFF, abs(gaze or 0) > GAZE_OFF
+    odd = sum(cues) >= 2 \
         and not _speaking(cam, key[1], hist) and (_up(hist, 5, 6, ref=ref) or 0) <= SMILE_UP  # zâmbet = nu e pierdut
     start, last = _since.get(key, (None, None))
     if odd:
@@ -259,7 +255,10 @@ def _biggest(cam):
 
 
 def _point_near(t):
-    c = [p for p in _points if abs(p[1] - t) <= POINT_MATCH]
+    def sure(p):  # confirmat: altă probă (alt stamp) pe aceeași cameră în 0.6 s, vârf apropiat
+        return any(q[0] == p[0] and q[1] != p[1] and abs(q[1] - p[1]) <= POINT_CONFIRM
+                   and abs(q[2][0] - p[2][0]) + abs(q[2][1] - p[2][1]) <= POINT_CLOSE for q in _points)
+    c = [p for p in _points if abs(p[1] - t) <= POINT_MATCH and sure(p)]
     return min(c, key=lambda p: abs(p[1] - t)) if c else None
 
 
@@ -305,6 +304,8 @@ def on_words(new):
             k = ("brand", b["brand"], round(b["t0"], 1))
             if k in _done or b["t0"] < new[0]["t0"] - 3.0:
                 continue
+            if b["p"] < BRAND_P:  # Whisper nesigur: poate fi un cuvânt inventat
+                continue
             _done.add(k)
             p = _point_near(b["t0"])
             if p:
@@ -326,10 +327,8 @@ def on_words(new):
         trig = W.triggers(" ".join(w["text"] for w in new))  # (d) fraza ruptă între două loturi nu declanșează
         t = new[0]["t0"]
         if "lost" in trig:
-            cam = live()
-            if cam not in _faces or not _biggest(cam):
-                cam = next((c for c in _faces if _biggest(c)), None)
-            f = _biggest(cam) if cam is not None else None
+            cam = live()  # doar cea mai mare față de pe camera live, nu alegem altă cameră
+            f = _biggest(cam) if cam in _faces else None
             if f and t - _lost_t.get(cam, -1e9) >= LOST_COOLDOWN:
                 _lost_t[cam] = t
                 _add("lost", cam, t, t + LOST_FOR, f["box"])
@@ -385,7 +384,7 @@ def _test():
     # lost: față calmă 10 s, apoi sprâncene ridicate 2 s -> un singur lost, cooldown 20 s
     timeline.clear()
     reset()
-    face = lambda brows, op=.1: {"faces": [{"id": 1, "box": (400, 200, 200, 250), "brows": brows, "yaw": 0.0, "gaze_x": 0.0, "open": op}]}
+    face = lambda brows, op=.1: {"faces": [{"id": 1, "box": (400, 200, 200, 250), "brows": brows, "yaw": 30.0 if brows > .3 else 0.0, "gaze_x": 0.0, "open": op}]}  # sprâncene sus + cap întors = 2 indicii
     for i in range(100):
         on_faces(1, t + i * .1, face(.05), 1280, 720)
     assert not ev("lost")
@@ -395,7 +394,7 @@ def _test():
     assert len(lo) == 1 and abs(lo[0]["box"][0] - 400 / 1280) < 1e-6 and abs(lo[0]["t0"] - (t + 10)) < .2, lo
     for i in range(130, 150):
         on_faces(1, t + i * .1, face(.05), 1280, 720)
-    for i in range(150, 180):  # a doua expresie, în cooldown (20 s)
+    for i in range(150, 180):  # a doua expresie, în cooldown (15 s)
         on_faces(1, t + i * .1, face(.5), 1280, 720)
     assert len(ev("lost")) == 1
     for i in range(180, 330):
@@ -411,8 +410,8 @@ def _test():
     for i in range(30, 45):
         on_faces(1, t + i * .1, face(.5), 1280, 720)
     lo = ev("lost")
-    assert len(lo) == 1 and lo[0]["t0"] - (t + 3) < .2 and lo[0]["t1"] - LOST_FOR - (t + 3) < 1.1, lo
-    # față cu ID nou: repausul vine de la ceilalți de pe cameră (fără așteptare nouă)
+    assert len(lo) == 1 and lo[0]["t0"] - (t + 3) < .2 and lo[0]["t1"] - LOST_FOR - (t + 3) < 1.5, lo
+    # față cu ID nou (rece): nu e judecată, fără repaus împrumutat
     timeline.clear()
     reset()
     idf = lambda fid, brows: {"faces": [{**face(brows)["faces"][0], "id": fid}]}
@@ -420,7 +419,19 @@ def _test():
         on_faces(1, t + i * .1, idf(1, .05), 1280, 720)
     for i in range(100, 120):
         on_faces(1, t + i * .1, idf(2, .5), 1280, 720)
-    assert len(ev("lost")) == 1 and ev("lost")[0]["t0"] < t + 10.3
+    assert not ev("lost")
+    # un singur indiciu (doar capul întors) nu e "pierdut"
+    timeline.clear()
+    reset()
+    one = lambda **k: {"faces": [{**face(.05)["faces"][0], **k}]}
+    for i in range(100):
+        on_faces(1, t + i * .1, one(), 1280, 720)
+    for i in range(100, 140):
+        on_faces(1, t + i * .1, one(yaw=40.0), 1280, 720)
+    assert not ev("lost")
+    for i in range(140, 170):  # cap întors + privire departe = 2 indicii
+        on_faces(1, t + i * .1, one(yaw=40.0, gaze_x=.6), 1280, 720)
+    assert len(ev("lost")) == 1
     # vorbește (gura se mișcă) -> nu e pierdut
     timeline.clear()
     reset()
@@ -466,8 +477,9 @@ def _test():
     reset()
     on_faces(1, t, face(.05), 1280, 720)
     on_faces(2, t, {"faces": [{"id": 1, "box": (100, 100, 100, 100)}]}, 1280, 720)
-    on_vision(1, t + 10, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.5, .5), dir=(1.0, 0.0))], "nsfw": []})
     w = lambda t0, text, cam=1: {"t0": t + t0, "t1": t + t0 + .4, "text": text, "cam": cam}
+    on_vision(1, t + 10, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.5, .5), dir=(1.0, 0.0))], "nsfw": []})
+    on_vision(1, t + 10.3, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.5, .5), dir=(1.0, 0.0))], "nsfw": []})
     on_words([w(9.5, "this"), w(9.9, "fucking"), w(10.3, "Nike"), w(10.7, "rocks.")])
     assert "f******" in ev("caption")[0]["data"]["text"] and ev("caption")[0]["cam"] is None
     assert len(ev("bleep")) == 1 and abs(ev("bleep")[0]["t0"] - (t + 9.9)) < 1e-6
@@ -479,8 +491,12 @@ def _test():
     on_words([w(30.5, "is"), w(31, "great.")])  # recitit din tamponul rulant: fără duplicate la subtitrare
     assert len(ev("caption")) == 2, ev("caption")
     live_before = len(ev("lost"))
+    global live
+    on_words([w(40, "What?")])  # live() = None: nu alegem altă cameră
+    assert len(ev("lost")) == live_before
+    live = lambda: 2
     on_words([w(40, "What?")])
-    assert len(ev("lost")) == live_before + 1 and ev("lost")[-1]["cam"] in (1, 2)
+    assert len(ev("lost")) == live_before + 1 and ev("lost")[-1]["cam"] == 2
     on_words([w(35, "fucking")])
     on_words([w(35, "fucking"), w(35.5, "x")])  # re-emis: tot un singur bleep nou
     assert len(ev("bleep")) == 2
@@ -497,12 +513,22 @@ def _test():
     cp = [e["data"]["text"] for e in ev("caption") if t + 50 <= e["t0"] < t + 56]
     assert len(cp) == 1 and cp[0] == "bun venit la podcastul nostru de astăzi.", cp
     assert len([e for e in ev("caption") if t + 60 <= e["t0"] < t + 62]) == 2
-    on_vision(1, t + 80, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.3, .5), dir=(1.0, 0.0))], "nsfw": []})
+    for dt in (80, 80.2):
+        on_vision(1, t + dt, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.3, .5), dir=(1.0, 0.0))], "nsfw": []})
     n0 = len(ev("logo"))
     on_words([w(80, "Beach,"), w(80.4, "please!")])  # două cuvinte Whisper -> brand beachplease
     on_words([w(81, "beach"), w(81.4, "please")])  # repetat la 1 s: același logo, prelungit
     bp = [e for e in ev("logo") if e["data"]["brand"] == "beachplease"]
     assert len(ev("logo")) == n0 + 1 and len(bp) == 1 and bp[0]["cam"] == 1 and abs(bp[0]["t1"] - (t + 81 + LOGO_FOR)) < 1e-6, bp
+    n0 = len(ev("logo"))  # deget văzut o singură dată (neconfirmat) -> niciun logo
+    on_vision(1, t + 100, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.3, .5), dir=(1.0, 0.0))], "nsfw": []})
+    on_words([w(100, "Adidas")])
+    assert len(ev("logo")) == n0
+    on_vision(1, t + 100.2, {"hands": [hand("point", (.5, .5, .1, .1), tip=(.3, .5), dir=(1.0, 0.0))], "nsfw": []})
+    on_words([{**w(100.5, "Adidas"), "p": .4}])  # deget confirmat, dar Whisper nesigur -> niciun logo
+    assert len(ev("logo")) == n0
+    on_words([w(101, "Adidas")])
+    assert len(ev("logo")) == n0 + 1
     s = status()
     assert s["events"]["bleep"] == 2 and "transcribe" in s
     timeline.clear()

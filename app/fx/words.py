@@ -121,7 +121,8 @@ def brands(words):
                 continue
             b = _find(" ".join(_clean(w) for w in seg))
             if b:
-                out.append({"brand": b, "t0": seg[0]["t0"], "t1": seg[-1]["t1"], "cam": seg[0].get("cam")})
+                out.append({"brand": b, "t0": seg[0]["t0"], "t1": seg[-1]["t1"], "cam": seg[0].get("cam"),
+                            "p": min(w.get("p", 1.0) for w in seg)})
                 i += n
                 break
         else:
