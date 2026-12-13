@@ -604,8 +604,8 @@ class Handler(BaseHTTPRequestHandler):
         pages = {"/": "index.html", "/camera": "camera.html", "/export": "export.html",
                  "/camera-rtc": "camera_rtc.html", "/pitch": "pitch.html",
                  "/regie": "regie.html"}
-        if path == "/patricut-logo.png":
-            return self.reply((ROOT / "web" / "assets" / "patricut-logo.png").read_bytes(), "image/png")
+        if path == "/letitcook-logo.png":
+            return self.reply((ROOT / "web" / "assets" / "letitcook-logo.png").read_bytes(), "image/png")
         if path.startswith("/assets/"):
             asset = (ROOT / "web" / "assets" / path.removeprefix("/assets/")).resolve()
             assets_root = (ROOT / "web" / "assets").resolve()
