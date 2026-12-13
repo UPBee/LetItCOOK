@@ -12,7 +12,7 @@
 <p align="center">
 <a href="https://youtube.com/shorts/rZOfxIWYlhQ"><b>▶ Watch the idea</b></a> &nbsp;·&nbsp;
 <b>🎬 Live demo: coming soon</b> &nbsp;·&nbsp;
-<a href="site/LetItCOOK.pdf"><b>📄 Presentation (PDF)</b></a>
+<a href="documente/LetItCOOK.pdf"><b>📄 Presentation (PDF)</b></a>
 </p>
 
 <a href="https://youtube.com/shorts/rZOfxIWYlhQ"><img src="site/readme/02-idea.jpg" width="100%" alt="The idea. The show ended. The suffering didn't. Files arrive, audio drifts, timelines multiply. What if post-production started before production ended? Click to watch the idea on YouTube."></a>
