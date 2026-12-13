@@ -6,6 +6,7 @@ un PNG real pus în png/ are prioritate. Test: .venv/bin/python -m fx.logos
 """
 import re
 import shutil
+import sys
 import sqlite3
 import unicodedata
 from pathlib import Path
@@ -40,6 +41,14 @@ SEED = [
     ("emag", "eMAG", ["e mag", "e-mag", "emag.ro"], "#005bbb", "#ffffff"),
     ("dacia", "Dacia", ["dacia logan", "duster"], "#0f3d2e", "#ffffff"),
     ("bitcoin", "Bitcoin", ["btc", "bitcoini", "bit coin"], "#f7931a", "#ffffff"),
+    # logo-uri reale (PNG-urile din png/ au prioritate; culorile de mai jos sunt doar pentru insigna provizorie)
+    # nu "sally" (nume comun) și nu "global" singur
+    ("selly", "Selly Media Network", ["seli", "selly media"], "#0a0a14", "#ffffff"),
+    ("vidra", "Vidra Productions", ["vidra production"], "#000000", "#ffffff"),
+    ("chio", "Chio", ["chio chips", "kio"], "#c8102e", "#ffffff"),
+    ("lays", "Lay's", ["leis", "lais", "lay s", "lays chips"], "#f7c600", "#c8102e"),
+    ("globalrecords", "Global Records", ["global record"], "#000000", "#ffffff"),
+    ("lidl", "Lidl", ["lidel", "lidlul"], "#0050aa", "#fff000"),
 ]
 
 _cache = {}
@@ -95,21 +104,19 @@ def _connect():
     return sqlite3.connect(DB)
 
 
-def _put(db, brand, name, aliases):
-    db.execute("INSERT OR REPLACE INTO brands VALUES (?, ?)", (brand, name))
+def _put(db, brand, name, aliases, mode="REPLACE"):
+    db.execute(f"INSERT OR {mode} INTO brands VALUES (?, ?)", (brand, name))
     for a in {brand, name, *aliases}:
-        db.execute("INSERT OR REPLACE INTO aliases VALUES (?, ?, ?)", (_norm(a), a, brand))
+        db.execute(f"INSERT OR {mode} INTO aliases VALUES (?, ?, ?)", (_norm(a), a, brand))
 
 
 def _init():
     PNG.mkdir(parents=True, exist_ok=True)
-    fresh = not DB.exists()
     with _connect() as db:
         db.execute("CREATE TABLE IF NOT EXISTS brands (brand TEXT PRIMARY KEY, name TEXT)")
         db.execute("CREATE TABLE IF NOT EXISTS aliases (norm TEXT PRIMARY KEY, alias TEXT, brand TEXT)")
         for brand, name, aliases, bg, fg in SEED:
-            if fresh:
-                _put(db, brand, name, aliases)
+            _put(db, brand, name, aliases, "IGNORE")  # la fiecare start: DB-uri vechi primesc brandurile noi, editările rămân
             if not (PNG / f"{brand}.png").exists():
                 _placeholder(PNG / f"{brand}.png", name, bg, fg)
     db.close()
@@ -152,16 +159,98 @@ def add(brand, name, aliases, png_path):
     _cache.pop(brand, None)
 
 
+def _alpha_bg(img, border):
+    """Fundalul = pixeli apropiați de culoarea marginii (alb/gri-deschis pentru damier, sau negru) conectați la margine."""
+    mx, mn = img.max(2), img.min(2)
+    dark = np.median(border) < 128
+    cand = (mx < 45) if dark else ((mn > 205) & (mx - mn < 18))
+    n, lab = cv2.connectedComponents(cand.astype(np.uint8), connectivity=4)
+    edge = np.unique(np.concatenate([lab[0], lab[-1], lab[:, 0], lab[:, -1]]))
+    return np.isin(lab, edge[edge > 0])
+
+
+def _card(w, h, r):
+    m = np.zeros((h * 4, w * 4), np.uint8)
+    cv2.rectangle(m, (r * 4, 0), (w * 4 - r * 4, h * 4), 255, -1)
+    cv2.rectangle(m, (0, r * 4), (w * 4, h * 4 - r * 4), 255, -1)
+    for cx in (r, w - r):
+        for cy in (r, h - r):
+            cv2.circle(m, (cx * 4, cy * 4), r * 4, 255, -1)
+    return cv2.resize(m, (w, h), interpolation=cv2.INTER_AREA)
+
+
+def import_image(src, brand, name, aliases=(), card=False, ink=False, main=False, zoom=0.0):
+    """Imagine fără transparență -> RGBA 512px în png/<brand>.png + DB.
+    card: păstrează fundalul ca placă rotunjită (zoom>0: taie strâns în jurul conținutului);
+    ink: logo negru pe alb -> alfa din luminanță; main: logo rotund: umple cercul minim care înconjoară componentele mari (scoate ™ etc.)."""
+    img = cv2.imread(str(src), cv2.IMREAD_COLOR)
+    h, w = img.shape[:2]
+    border = np.concatenate([img[0], img[-1], img[:, 0], img[:, -1]])
+    if card:
+        if zoom:  # conținut = pixeli diferiți de culoarea marginii
+            ys, xs = np.where(np.abs(img.astype(int) - np.median(border, 0)).max(2) > 90)
+            cx, cy = (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2
+            bw, bh = (xs.max() - xs.min()) * zoom, (ys.max() - ys.min()) * zoom
+            x0, x1, y0, y1 = max(0, int(cx - bw / 2)), min(w, int(cx + bw / 2)), max(0, int(cy - bh / 2)), min(h, int(cy + bh / 2))
+            img = img[y0:y1, x0:x1]
+        while min(img[0].min(), img[-1].min(), img[:, 0].min(), img[:, -1].min()) > 200 and min(img.shape[:2]) > 20:
+            img = img[1:-1, 1:-1]  # margine albă a sursei
+        alpha = np.full(img.shape[:2], 255, np.uint8)
+    elif ink:
+        g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+        alpha = np.clip((255 - g - 8) * 255 / 232, 0, 255).astype(np.uint8)
+        img = np.zeros_like(img)
+    else:
+        bg = _alpha_bg(img, border)
+        fg = (~bg).astype(np.uint8)
+        if main:  # logo rotund: cerc minim în jurul componentelor mari (alb interior rămâne, ™ dispare)
+            n, lab, st, _ = cv2.connectedComponentsWithStats(fg, connectivity=8)
+            big = [i for i in range(1, n) if st[i, cv2.CC_STAT_AREA] > .05 * st[1:, cv2.CC_STAT_AREA].max()]
+            (cx, cy), r = cv2.minEnclosingCircle(np.argwhere(np.isin(lab, big))[:, ::-1].astype(np.float32))
+            fg = cv2.circle(np.zeros_like(fg), (round(cx), round(cy)), round(r) - 1, 1, -1)
+        fg = cv2.erode(fg, np.ones((3, 3), np.uint8))  # mănâncă haloul alb
+        alpha = cv2.GaussianBlur(fg * 255, (0, 0), 0.8)
+    ys, xs = np.where(alpha > 8)
+    m = 4
+    y0, y1, x0, x1 = max(0, ys.min() - m), ys.max() + 1 + m, max(0, xs.min() - m), xs.max() + 1 + m
+    img, alpha = img[y0:y1, x0:x1], alpha[y0:y1, x0:x1]
+    s = 512 / max(alpha.shape)
+    size = (max(1, round(alpha.shape[1] * s)), max(1, round(alpha.shape[0] * s)))
+    interp = cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC
+    a = cv2.resize(alpha, size, interpolation=interp).astype(np.float32) / 255
+    c = cv2.resize(img.astype(np.float32) * (alpha.astype(np.float32) / 255)[..., None], size, interpolation=interp)  # premultiplicat: fără halo
+    c = c / np.maximum(a[..., None], 1e-3)
+    if card:
+        a = a * _card(size[0], size[1], round(min(size) * .12)) / 255
+    out = np.dstack([np.clip(c, 0, 255), a * 255]).astype(np.uint8)
+    PNG.mkdir(parents=True, exist_ok=True)
+    dest = PNG / f"{brand}.png"
+    cv2.imwrite(str(dest), out, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+    while dest.stat().st_size > 150_000:  # fișiere mici: micșorează până încape
+        out = cv2.resize(out, None, fx=.88, fy=.88, interpolation=cv2.INTER_AREA)
+        cv2.imwrite(str(dest), out, [cv2.IMWRITE_PNG_COMPRESSION, 9])
+    add(brand, name, aliases, dest)
+    return dest
+
+
 _init()
 
-if __name__ == "__main__":
+if __name__ == "__main__" and sys.argv[1:2] == ["import"]:
+    a = [x for x in sys.argv[2:] if not x.startswith("--")]
+    z = next((float(x[7:]) for x in sys.argv if x.startswith("--zoom=")), 0.0)
+    f = {k: f"--{k}" in sys.argv for k in ("card", "ink", "main")}
+    print(import_image(a[0], a[1], a[2], [x for x in (a[3].split(",") if len(a) > 3 else []) if x], zoom=z, **f))
+elif __name__ == "__main__":
     for q, want in [("Coca Cola", "cocacola"), ("coca-cola", "cocacola"), ("coke", "cocacola"),
                     ("MECDONALDS", "mcdonalds"), ("Red Bull", "redbull"), ("plei steișăn", "playstation"),
+                    ("Lay's", "lays"), ("Global Records", "globalrecords"), ("selly", "selly"),
+                    ("lidl", "lidl"), ("chio", "chio"), ("vidra", "vidra"), ("global", None), ("sally", None),
                     ("zzz", None), ("", None)]:
         assert find(q) == want, (q, find(q))
-    assert len(brands()) >= 21 and all(Path(b["png"]).exists() for b in brands())
+    assert len(brands()) >= 27 and all(Path(b["png"]).exists() for b in brands())
     p = png("nike")
-    assert p.shape[2] == 4 and p[0, 0, 3] == 0 and p[128, 256, 3] == 255 and png("nope") is None
+    assert p.shape[2] == 4 and p[0, 0, 3] == 0 and png("nope") is None
+    assert all(png(b)[..., 3].max() == 255 and png(b)[..., 3].min() < 255 for b in ("lays", "nike", "pepsi", "cocacola"))
     tmp = PNG / "_t.png"
     shutil.copyfile(PNG / "nike.png", tmp)
     add("_t", "Test Brand", ["tbrand"], tmp)

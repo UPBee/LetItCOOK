@@ -28,6 +28,7 @@ ZOOM = 1.0       # lost: zoom final = 1 + ZOOM (2x)
 FADE = 0.25      # logo/sticker: intrare/ieșire, secunde
 _fonts = {}
 _pngs = {}
+_outl = {}
 _last_err = 0.0
 
 
@@ -120,6 +121,27 @@ def _overlay(img, bgra, cx, cy, w, alpha=1.0):
     roi[:] = (roi * (1 - a) + s[..., :3] * a).astype(np.uint8)
 
 
+def _outlined(key, pic, w):
+    """BGRA la lățime w + contur alb moale (alpha dilatat ~3% w, blur, 0.85); cache pe (key, w)."""
+    k = (key, w)
+    if k not in _outl:
+        if len(_outl) > 64:
+            _outl.clear()
+        h = max(1, int(pic.shape[0] * w / pic.shape[1]))
+        s = cv2.resize(pic, (w, h), interpolation=cv2.INTER_AREA if w < pic.shape[1] else cv2.INTER_LINEAR)
+        r = max(1, round(w * .03))
+        p = 3 * r
+        s = cv2.copyMakeBorder(s, p, p, p, p, cv2.BORDER_CONSTANT, value=(0, 0, 0, 0))
+        a = s[..., 3]
+        glow = cv2.GaussianBlur(cv2.dilate(a, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))),
+                                (0, 0), r).astype(np.float32) / 255 * .85
+        la = a.astype(np.float32) / 255
+        oa = la + glow * (1 - la)
+        col = (s[..., :3] * la[..., None] + 255 * (glow * (1 - la))[..., None]) / np.maximum(oa, 1e-3)[..., None]
+        _outl[k] = np.dstack([col, oa * 255]).clip(0, 255).astype(np.uint8)
+    return _outl[k]
+
+
 def _fade(e, t):
     return float(min(1, max(0, min((t - e["t0"]) / FADE, (e["t1"] - t) / FADE))))
 
@@ -205,7 +227,10 @@ def _draw(img, events, t):
         pic = _loaded_png(e)
         if e["kind"] == "logo":
             if pic is not None:
-                _overlay(img, pic, cx, cy, max(b[2], .12) * W * _pop(e, t), _fade(e, t))
+                w = int(max(b[2], .12) * W * _pop(e, t))
+                if w >= 2:
+                    pic = _outlined(e["data"].get("png") or e["data"].get("brand"), pic, w)
+                    _overlay(img, pic, cx, cy, pic.shape[1], _fade(e, t))
         elif pic is not None or e["data"].get("text"):
             if pic is not None:
                 _overlay(img, pic, cx, cy, max(b[2], .1) * W * _pop(e, t), _fade(e, t))
