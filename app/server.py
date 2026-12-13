@@ -57,11 +57,11 @@ MAX_FRAME = 2_000_000
 STALE_MS = 3000
 FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru video și server
 FX_WORKERS = max(1, int(os.environ.get("FX_WORKERS", "2")))
-# analize pe secundă pe cameră: HI = camera live și următoarea aleasă de regie, LO = restul (mai des doar arde procesorul)
-FACE_FPS_HI = float(os.environ.get("FACE_FPS_HI", "25"))
-FACE_FPS_LO = float(os.environ.get("FACE_FPS_LO") or os.environ.get("ANALYSIS_FPS", "8"))
-FX_FPS_HI = float(os.environ.get("FX_FPS_HI", "15"))
-FX_FPS_LO = float(os.environ.get("FX_FPS_LO") or os.environ.get("FX_FPS", "4"))
+# analize pe secundă pe cameră: aceeași rată ca versiunea de dimineață (10 față / 5 fx per cameră); mai mult doar ardea procesorul și regia decidea pe date vechi
+FACE_FPS_HI = float(os.environ.get("FACE_FPS_HI", "10"))
+FACE_FPS_LO = float(os.environ.get("FACE_FPS_LO") or os.environ.get("ANALYSIS_FPS", "10"))
+FX_FPS_HI = float(os.environ.get("FX_FPS_HI", "5"))
+FX_FPS_LO = float(os.environ.get("FX_FPS_LO") or os.environ.get("FX_FPS", "5"))
 ANALYSIS_FPS, FX_FPS = FACE_FPS_LO, FX_FPS_LO  # nume vechi
 analysis_count = {"faces": {}, "fx": {}}  # cam -> câte cadre trimise la analiză (debug/test)
 
