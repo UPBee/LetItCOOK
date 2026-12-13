@@ -50,6 +50,7 @@ SEED = [
     ("lays", "Lay's", ["leis", "lais", "lay s", "lays chips"], "#f7c600", "#c8102e"),
     ("globalrecords", "Global Records", ["global record"], "#000000", "#ffffff"),
     ("lidl", "Lidl", ["lidel", "lidlul"], "#0050aa", "#fff000"),
+    ("beachplease", "Beach, Please!", ["beach please", "beach, please", "beachplease", "bici plis", "bici pliz", "biciplis", "beach plis", "bici please"], "#00e000", "#ffffff"),
 ]
 
 _cache = {}
@@ -244,10 +245,10 @@ elif __name__ == "__main__":
     for q, want in [("Coca Cola", "cocacola"), ("coca-cola", "cocacola"), ("coke", "cocacola"),
                     ("MECDONALDS", "mcdonalds"), ("Red Bull", "redbull"), ("plei steișăn", "playstation"),
                     ("Lay's", "lays"), ("Global Records", "globalrecords"), ("selly", "selly"),
-                    ("lidl", "lidl"), ("chio", "chio"), ("vidra", "vidra"), ("global", None), ("sally", None),
+                    ("lidl", "lidl"), ("chio", "chio"), ("vidra", "vidra"), ("Beach, please!", "beachplease"), ("bici plis", "beachplease"), ("global", None), ("sally", None),
                     ("zzz", None), ("", None)]:
         assert find(q) == want, (q, find(q))
-    assert len(brands()) >= 27 and all(Path(b["png"]).exists() for b in brands())
+    assert len(brands()) >= 28 and all(Path(b["png"]).exists() for b in brands())
     p = png("nike")
     assert p.shape[2] == 4 and p[0, 0, 3] == 0 and png("nope") is None
     assert all(png(b)[..., 3].max() == 255 and png(b)[..., 3].min() < 255 for b in ("lays", "nike", "pepsi", "cocacola"))

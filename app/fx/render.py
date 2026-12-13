@@ -211,13 +211,10 @@ def _lost(img, e, t):
         return ((b[0] - ox) / cw, (b[1] - oy) / cw, b[2] / cw, b[3] / cw)
 
     fx, fy, fw, fh = tr((bx, by, bw, bh))
-    r = int(min(max(.2 * fw * W, W * .025), W * .1))
-    # lângă față, la mijlocul ei: dreapta, sau stânga dacă nu încape; niciodată în ultimele 22% (subtitrare)
-    cx = (fx + fw) * W + r * 1.8
-    if cx > W - r - 6:
-        cx = fx * W - r * 1.8
-    cx = int(min(max(cx, r + 6), W - r - 6))
-    cy = int(min(max((fy + fh / 2) * H, r + 6), H * .78 - r))
+    r = int(min(max(.3 * fw * W, W * .025), W * .1))  # diametru ~0.6 x lățimea feței
+    # pe capul persoanei: centrat pe față, peste marginea de sus (puțin pe frunte); în cadru dacă capul e sus
+    cx = int(min(max((fx + fw / 2) * W, r + 6), W - r - 6))
+    cy = int(max(fy * H - r * .6, r + 6))
     ang, th = int(t * 540) % 360, max(3, int(r * .28))
     cv2.ellipse(img, (cx + 2, cy + 3), (r, r), 0, ang, ang + 270, (0, 0, 0), th + 3, cv2.LINE_AA)
     cv2.ellipse(img, (cx, cy), (r, r), 0, ang, ang + 270, (255, 255, 255), th, cv2.LINE_AA)
@@ -351,6 +348,13 @@ if __name__ == "__main__":
         Path(os.environ["FX_PREVIEW"]).write_bytes(out)
     assert apply(jpeg, 0, t) is apply(jpeg, 0, t)  # a doua cerere vine din cache
     assert _emoji("😂") is not None and _emoji("🤷") is None and _emoji("😂").shape[:2] == (EMOJI_SIZE, EMOJI_SIZE)
+    gray = np.full((H, W, 3), 50, np.uint8)  # spinner-ul pe cap: centrat pe față, deasupra centrului ei
+    ev = {"t0": t0, "t1": t0 + 5, "box": (640 / W - .1, 190 / H, .2, .3)}
+    z, tr = _lost(gray, ev, t0 + 1)
+    ys, xs = np.where((z == 255).all(2))
+    fx, fy, fw, fh = tr(ev["box"])
+    assert fx * W <= (xs.min() + xs.max()) / 2 <= (fx + fw) * W and (ys.min() + ys.max()) / 2 < (fy + fh / 2) * H
+    cv2.imwrite("/tmp/claude-1000/s/293033130241/scratchpad/lost_head.jpg", _lost(frame, ev, t0 + 1)[0])
     assert fold("Ăș", False) == "As"
     timeline.clear()
     print("ok")
