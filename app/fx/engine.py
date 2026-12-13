@@ -6,6 +6,8 @@ on_words(words)  subtitrări, bleep, logo (cu deget arătător sau în colț), d
 Toate timpurile sunt pe ceasul serverului (cel al cadrelor); testele rulează pe un ceas inventat.
 Test: .venv/bin/python -m fx.engine
 """
+import difflib
+import re
 import statistics
 import threading
 from collections import Counter, deque
@@ -23,6 +25,8 @@ POINT_KEEP = 15.0        # s: cât ținem degetele arătătoare; Whisper e final
 POINT_MATCH = 2.0        # s: brandul și degetul se potrivesc dacă sunt la mai puțin de atât
 LOGO_AHEAD, LOGO_SIZE = 0.12, 0.18   # logo-ul stă la atât din cadru de vârf, în direcția degetului; lățime ca fracție din cadru
 LOGO_FOR, CORNER_FOR, CORNER_SIZE = 3.0, 2.5, 0.14
+LOGO_WITHOUT_POINT = False   # specificația: logo-ul apare unde arată omul; fără deget nu punem nimic (True = colț pe toate camerele)
+MONEY_FOR, MONEY_COOLDOWN = 1.5, 5.0
 # --- "pare pierdut" (lost)
 BASE_SECONDS, BASE_MIN = 30.0, 5.0   # repausul = mediana ultimelor 30 s; sub 5 s de istoric nu decidem
 BROWS_UP = 0.20          # sprâncene peste repaus cu atât (0..1, blendshape) = ridicate
@@ -32,6 +36,12 @@ SPEAK_STD = 0.04         # abaterea standard a gurii (open) într-o secundă pes
 LOST_HOLD = 1.5          # s: expresia trebuie ținută atât
 LOST_GAP = 0.4           # s: o pauză mai scurtă de atât în expresie nu o resetează
 LOST_FOR, LOST_COOLDOWN = 3.0, 20.0
+WARM_SAMPLES = 20        # un chip e judecat abia după atâtea mostre (și BASE_MIN s) de istoric: după tăietură repausul nu e cald
+JUMP_POS, JUMP_SIZE, JUMP_GAP = 0.25, 1.6, 2.0   # tăietură/față nouă: centrul sare cu atât din cadru, aria de atâtea ori, sau pauză > 2 s -> istoricul se șterge
+SMILE_UP = 0.25          # zâmbet/obraji peste repaus cu atât = zâmbește (și "lost" nu se declanșează)
+# --- râs pe față
+LAUGH_MOUTH_UP = 0.15    # gura (open/jaw) peste repaus cu atât
+LAUGH_HOLD, LAUGH_GAP = 0.4, 0.3   # s: zâmbet + gură deschisă ținute atât; pauze mai scurte nu resetează
 # --- cuvinte
 WORDS_KEEP = 25.0        # s de cuvinte finale păstrate pentru subtitrări/branduri
 CAPTION_TAIL = 0.3
@@ -48,6 +58,9 @@ _hist = {}                       # (cam, id) -> deque[(t, brows, yaw, gaze, open
 _since = {}                      # (cam, id) -> (început expresie, ultima dată văzută)
 _lost_t = {}                     # cam -> t0 ultimului lost
 _laugh_t = -1e9
+_laugh_cam = {}                  # cam -> t ultimului 😂 (față sau cuvânt)
+_lsince = {}                     # (cam, id) -> (început râs, ultima dată văzută)
+_money_t = -1e9
 _words = []
 _caps = {}                       # round(t0, 2) -> eveniment caption
 _done = set()                    # chei (brand/bleep) deja trecute pe axă
@@ -55,9 +68,10 @@ live = lambda: None              # server.py pune aici camera din emisie
 
 
 def reset():
-    global _laugh_t, _words
+    global _laugh_t, _words, _money_t
     with _lock:
-        for d in (_count, _seen, _blur, _thumb, _faces, _hist, _since, _lost_t, _caps):
+        _money_t = -1e9
+        for d in (_count, _seen, _blur, _thumb, _faces, _hist, _since, _lost_t, _caps, _laugh_cam, _lsince):
             d.clear()
         _points.clear()
         _done.clear()
@@ -139,16 +153,69 @@ def on_faces(cam, stamp, result, frame_w, frame_h):
             seen.append({"id": f["id"], "box": box})
             key = (cam, f["id"])
             hist = _hist.setdefault(key, deque())
+            if hist and _cut(hist[-1], stamp, box):  # alt cadru/față nouă cu același id: repaus nou
+                hist.clear()
+                _since.pop(key, None)
+                _lsince.pop(key, None)
             g = lambda k: f.get(k)
-            hist.append((stamp, g("brows"), g("yaw"), g("gaze_x"), g("open")))
+            hist.append((stamp, g("brows"), g("yaw"), g("gaze_x"), g("open"), g("smile"), g("cheek"), g("jaw"), box))
             while hist and hist[0][0] < stamp - BASE_SECONDS:
                 hist.popleft()
             _judge(cam, stamp, key, hist, box)
+            _laugh_face(cam, stamp, key, hist, box)
         _faces[cam] = {"t": stamp, "w": frame_w, "h": frame_h, "faces": seen}
         for key in [k for k in _hist if k[0] == cam and k[1] not in {s["id"] for s in seen}
                     and _hist[k][-1][0] < stamp - BASE_SECONDS]:
             del _hist[key]
             _since.pop(key, None)
+            _lsince.pop(key, None)
+
+
+def _cut(prev, stamp, box):
+    pb = prev[8]
+    if stamp - prev[0] > JUMP_GAP:
+        return True
+    jump = abs(box[0] + box[2] / 2 - pb[0] - pb[2] / 2) > JUMP_POS or abs(box[1] + box[3] / 2 - pb[1] - pb[3] / 2) > JUMP_POS
+    ratio = (box[2] * box[3]) / max(pb[2] * pb[3], 1e-6)
+    return jump or ratio > JUMP_SIZE or ratio < 1 / JUMP_SIZE
+
+
+def _up(hist, *idx):
+    """Cel mai mare salt peste repaus al câmpurilor idx în ultima mostră (None dacă nu avem date)."""
+    out = []
+    for i in idx:
+        m = _med(hist, i)
+        if hist[-1][i] is not None and m is not None:
+            out.append(hist[-1][i] - m)
+    return max(out) if out else None
+
+
+def _warm(hist):
+    return len(hist) >= WARM_SAMPLES and hist[-1][0] - hist[0][0] >= BASE_MIN
+
+
+def _laugh_face(cam, stamp, key, hist, box):
+    """Zâmbet (sau obraji) + gură deschisă, ambele peste repausul feței, ținute LAUGH_HOLD -> 😂 lângă față."""
+    if not _warm(hist):
+        return
+    on = (_up(hist, 5, 6) or 0) > SMILE_UP and (_up(hist, 4, 7) or 0) > LAUGH_MOUTH_UP
+    start, last = _lsince.get(key, (None, None))
+    if not on:
+        if start is not None and stamp - last > LAUGH_GAP:
+            del _lsince[key]
+        return
+    if start is None or stamp - last > LAUGH_GAP:
+        start = stamp
+    _lsince[key] = (start, stamp)
+    if stamp - start >= LAUGH_HOLD and stamp - _laugh_cam.get(cam, -1e9) >= LAUGH_COOLDOWN:
+        _laugh_cam[cam] = stamp
+        _add("sticker", cam, stamp, stamp + LAUGH_FOR, _laugh_box(box), {"text": "😂"})
+
+
+def _laugh_box(face):
+    x, y, w, h = face
+    c = (min(x + w * .9, .95), max(y, .08))
+    return _clamp((c[0] - .05, c[1] - .05, .1, .1))
 
 
 def _med(h, i):
@@ -157,13 +224,13 @@ def _med(h, i):
 
 
 def _judge(cam, stamp, key, hist, box):
-    if stamp - hist[0][0] < BASE_MIN:
+    if not _warm(hist):
         return
     cur = hist[-1]
     d = lambda i: None if cur[i] is None or _med(hist, i) is None else cur[i] - _med(hist, i)
     brows, yaw, gaze = d(1), d(2), d(3)
     odd = ((brows or 0) > BROWS_UP or abs(yaw or 0) > YAW_OFF or abs(gaze or 0) > GAZE_OFF) \
-        and not _speaking(cam, key[1], hist)
+        and not _speaking(cam, key[1], hist) and (_up(hist, 5, 6) or 0) <= SMILE_UP  # zâmbet = nu e pierdut
     start, last = _since.get(key, (None, None))
     if odd:
         if start is None or stamp - last > LOST_GAP:
@@ -191,24 +258,38 @@ def _aspect(cam):
     return f["w"] / f["h"] if f else 16 / 9
 
 
+def _same_caption(ln):
+    """Subtitrarea existentă care se suprapune în timp cu linia și are text la fel/inclus (fraza re-segmentată de Whisper)."""
+    a = re.sub(r"\W+", " ", W.fold(ln["text"])).strip()
+    for e in _caps.values():
+        if e["t0"] < ln["t1"] + CAPTION_TAIL and ln["t0"] < e["t1"]:
+            b = re.sub(r"\W+", " ", W.fold(e["data"]["text"])).strip()
+            if a in b or b in a or difflib.SequenceMatcher(None, a, b).ratio() >= .6:
+                return e
+
+
 def on_words(new):
-    global _words, _laugh_t
+    global _words, _laugh_t, _money_t
     with _lock:
         if not new:
             return
         _seen["words"] = new[-1]["t1"]
         _words = [w for w in _words + list(new) if w["t1"] >= new[-1]["t1"] - WORDS_KEEP]
-        for ln in W.caption_lines(_words):  # (a) subtitrări: o linie = un eveniment, cheia = t0
-            k = round(ln["t0"], 2)
-            e = _caps.get(k)
+        for ln in W.caption_lines(_words):  # (a) subtitrări: o linie = un eveniment; Whisper re-segmentează -> aceeași frază, alt t0
+            e = _same_caption(ln)
             if e:
-                e["t1"], e["data"]["text"] = ln["t1"] + CAPTION_TAIL, ln["text"]
+                if len(ln["text"]) >= len(e["data"]["text"]):
+                    e["data"]["text"] = ln["text"]
+                e["t0"], e["t1"] = min(e["t0"], ln["t0"]), max(e["t1"], ln["t1"] + CAPTION_TAIL)
             else:
-                _caps[k] = _add("caption", None, ln["t0"], ln["t1"] + CAPTION_TAIL, None, {"text": ln["text"]})
+                _caps[round(ln["t0"], 2)] = _add("caption", None, ln["t0"], ln["t1"] + CAPTION_TAIL, None, {"text": ln["text"]})
         for k in [k for k in _caps if _caps[k]["t1"] < new[-1]["t1"] - WORDS_KEEP - 5]:
             del _caps[k]
+        bad = dict(zip(map(id, _words), W.flags([w["text"] for w in _words])))  # context: "pe mă-ta"
         for w in new:  # (b) bleep
-            if W.profanity(w["text"]):
+            k = ("bleep", round(w["t0"], 1), W.fold(w["text"]))  # Whisper re-emite cuvinte: un bleep per cuvânt
+            if bad.get(id(w), W.profanity(w["text"])) and k not in _done:
+                _done.add(k)
                 _add("bleep", None, w["t0"], w["t1"])
         for b in W.brands(_words):  # (c) branduri; dedup: același brand la același t0
             k = ("brand", b["brand"], round(b["t0"], 1))
@@ -222,7 +303,7 @@ def on_words(new):
                 w_, h_ = LOGO_SIZE, LOGO_SIZE * a
                 cx, cy = tip[0] + dr[0] * LOGO_AHEAD, tip[1] + dr[1] * LOGO_AHEAD * a
                 _add("logo", cam, b["t0"], b["t0"] + LOGO_FOR, _clamp((cx - w_ / 2, cy - h_ / 2, w_, h_)), {"brand": b["brand"]})
-            else:  # fără deget: colț dreapta-sus pe toate camerele
+            elif LOGO_WITHOUT_POINT:  # fără deget: colț dreapta-sus pe toate camerele
                 s = CORNER_SIZE
                 _add("logo", None, b["t0"], b["t0"] + CORNER_FOR, (1 - s - .02, .03, s, s), {"brand": b["brand"]})
         trig = W.triggers(" ".join(w["text"] for w in new))  # (d) fraza ruptă între două loturi nu declanșează
@@ -235,14 +316,21 @@ def on_words(new):
             if f and t - _lost_t.get(cam, -1e9) >= LOST_COOLDOWN:
                 _lost_t[cam] = t
                 _add("lost", cam, t, t + LOST_FOR, f["box"])
+        if "money" in trig and t - _money_t >= MONEY_COOLDOWN:
+            _money_t = t
+            cam = live()
+            if cam not in _faces or not _biggest(cam):
+                cam = next((c for c in _faces if _biggest(c)), None)
+            f = _biggest(cam) if cam is not None else None
+            if f:
+                _add("sticker", cam, t, t + MONEY_FOR, _laugh_box(f["box"]), {"text": "💰"})
         if "laugh" in trig and t - _laugh_t >= LAUGH_COOLDOWN:
             _laugh_t = t
             for cam in sorted(_faces):
                 f = _biggest(cam)
                 if f:
-                    x, y, w, h = f["box"]
-                    c = (min(x + w * .9, .95), max(y, .08))
-                    _add("sticker", cam, t, t + LAUGH_FOR, _clamp((c[0] - .05, c[1] - .05, .1, .1)), {"text": "😂"})
+                    _laugh_cam[cam] = t
+                    _add("sticker", cam, t, t + LAUGH_FOR, _laugh_box(f["box"]), {"text": "😂"})
 
 
 def status():
@@ -306,6 +394,38 @@ def _test():
     for i in range(100, 140):
         on_faces(1, t + i * .1, face(.5, .1 + .4 * (i % 2)), 1280, 720)
     assert not ev("lost")
+    # hard cut: aceeași față (id 1) reapare în alt loc/mărime după calm; "lost" nu merge pe repaus rece
+    timeline.clear()
+    reset()
+    for i in range(100):
+        on_faces(1, t + i * .1, face(.05), 1280, 720)
+    cut = lambda brows: {"faces": [{"id": 1, "box": (50, 50, 80, 100), "brows": brows, "yaw": 0.0, "gaze_x": 0.0, "open": .1}]}
+    for i in range(100, 130):
+        on_faces(1, t + i * .1, cut(.5), 1280, 720)
+    assert not ev("lost") and len(_hist[(1, 1)]) == 30
+    # zâmbește + sprâncene sus după repaus cald -> nu e pierdut
+    timeline.clear()
+    reset()
+    sm = lambda: {"faces": [{"id": 1, "box": (400, 200, 200, 250), "brows": .5, "yaw": 0.0, "gaze_x": 0.0, "open": .1, "smile": .8, "cheek": .1}]}
+    for i in range(100):
+        on_faces(1, t + i * .1, face(.05) if False else {"faces": [{**face(.05)["faces"][0], "smile": .1, "cheek": .1}]}, 1280, 720)
+    for i in range(100, 130):
+        on_faces(1, t + i * .1, sm(), 1280, 720)
+    assert not ev("lost")
+    # râs pe față: zâmbet + gură deschisă ținute 0.4 s -> un 😂 lângă față, cooldown pe cameră
+    timeline.clear()
+    reset()
+    calm = lambda: {"faces": [{**face(.05)["faces"][0], "smile": .1, "cheek": .1, "jaw": .05}]}
+    lau = lambda: {"faces": [{**face(.05)["faces"][0], "smile": .7, "cheek": .5, "open": .6, "jaw": .6}]}
+    for i in range(100):
+        on_faces(1, t + i * .1, calm(), 1280, 720)
+    for i in range(100, 103):  # 0.2 s: prea scurt
+        on_faces(1, t + i * .1, lau(), 1280, 720)
+    assert not ev("sticker")
+    for i in range(103, 110):
+        on_faces(1, t + i * .1, lau(), 1280, 720)
+    st = ev("sticker")
+    assert len(st) == 1 and st[0]["data"]["text"] == "😂" and st[0]["cam"] == 1, st
     # cuvinte: subtitrare mascată + bleep + brand cu deget + brand fără deget + declanșatori
     timeline.clear()
     reset()
@@ -319,21 +439,31 @@ def _test():
     lg = ev("logo")
     assert len(lg) == 1 and lg[0]["cam"] == 1 and lg[0]["data"]["brand"] == "nike", lg
     assert lg[0]["box"][0] + lg[0]["box"][2] / 2 > .5  # în direcția degetului
-    on_words([w(30, "Adidas"), w(30.5, "is")])  # niciun deget în ±2 s -> colț, toate camerele
-    lg = ev("logo")
-    assert len(lg) == 2 and lg[1]["cam"] is None and lg[1]["box"][0] > .7
+    on_words([w(30, "Adidas"), w(30.5, "is")])  # niciun deget în ±2 s -> nimic (LOGO_WITHOUT_POINT=False)
+    assert len(ev("logo")) == 1
     on_words([w(30.5, "is"), w(31, "great.")])  # recitit din tamponul rulant: fără duplicate la subtitrare
     assert len(ev("caption")) == 2, ev("caption")
     live_before = len(ev("lost"))
     on_words([w(40, "What?")])
     assert len(ev("lost")) == live_before + 1 and ev("lost")[-1]["cam"] in (1, 2)
+    on_words([w(35, "fucking")])
+    on_words([w(35, "fucking"), w(35.5, "x")])  # re-emis: tot un singur bleep nou
+    assert len(ev("bleep")) == 2
+    on_words([w(42, "bani")])
+    assert [e["data"]["text"] for e in ev("sticker")].count("💰") == 1
     on_words([w(45, "hahaha")])
     st = [e for e in ev("sticker") if e["data"]["text"] == "😂"]
     assert {e["cam"] for e in st} == {1, 2}
     on_words([w(46, "lol")])  # cooldown 3 s
     assert len([e for e in ev("sticker") if e["data"]["text"] == "😂"]) == 2
+    on_words([w(50, "bun"), w(50.5, "venit"), w(51, "la"), w(51.5, "podcastul"), w(52, "nostru"), w(52.5, "de"), w(53, "astăzi.")])
+    on_words([w(60, "Salut,"), w(60.5, "tuturor,")])  # două linii cu text diferit, chiar suprapuse în timp: rămân două
+    on_words([w(77, "mulțumim.")])  # tamponul pierde începutul frazei -> liniile se rup altfel: aceeași frază, alt t0, fără subtitrare nouă
+    cp = [e["data"]["text"] for e in ev("caption") if t + 50 <= e["t0"] < t + 56]
+    assert len(cp) == 1 and cp[0] == "bun venit la podcastul nostru de astăzi.", cp
+    assert len([e for e in ev("caption") if t + 60 <= e["t0"] < t + 62]) == 2
     s = status()
-    assert s["events"]["bleep"] == 1 and "transcribe" in s
+    assert s["events"]["bleep"] == 2 and "transcribe" in s
     timeline.clear()
     reset()
     print("ok")

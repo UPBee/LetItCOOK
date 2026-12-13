@@ -9,6 +9,7 @@
 La cerere, din program.mp4: mov, webm, gif și vertical 9:16.
 """
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -19,6 +20,10 @@ from datetime import datetime
 from pathlib import Path
 
 import nle
+try:
+    from fx import bleep as fx_bleep, render as fx_render, timeline as fx_timeline
+except ImportError:  # fără numpy/OpenCV
+    fx_bleep = fx_render = fx_timeline = None
 try:
     from ai.edit import refine  # același regizor ca în live, pe tot filmul
 except ImportError:  # fără numpy
@@ -33,10 +38,81 @@ ROOT = Path(__file__).parent.parent / "recordings"  # în rădăcina repo-ului, 
 FILES = {"mp4": "program.mp4", "mov": "program.mov", "webm": "program.webm", "gif": "program.gif",
          "vertical.mp4": "vertical.mp4", "edl": "timeline.edl", "csv": "cuts.csv",
          "final.mp4": "final.mp4", "final.xml": "final.xml",
-         "markers.csv": "markers.csv", "markers.edl": "markers_resolve.edl"}
+         "markers.csv": "markers.csv", "markers.edl": "markers_resolve.edl",
+         # cu efecte (generate la cerere din fx_events.json, ?captions=0&censor=0&edits=0 le scot)
+         "final_fx.mp4": "final_fx.mp4", "captions.srt": "captions.srt", "audio_fx.wav": "audio_final_fx.wav",
+         "fx.zip": "recording_fx.zip"}
 MADE_AT_STOP = ("mp4", "edl", "csv", "final.mp4", "final.xml", "markers.csv", "markers.edl")
 VERTICAL = (720, 1280)  # TikTok / Reels
 GIF_SECONDS = 10
+FX_TAIL = float(os.environ.get("FX_TAIL", 12.0))  # s după oprire în care mai strângem evenimente: Whisper pe CPU livrează cuvintele cu ~7 s întârziere medie, p90 12 s
+FX_GROUPS = ("captions", "censor", "edits")
+
+
+def _fx_events(folder):
+    return json.loads((folder / "fx_events.json").read_text(encoding="utf-8"))
+
+
+def _fx_variant(groups):
+    return "".join(f"_no{g}" for g in FX_GROUPS if not groups.get(g, True))
+
+
+def srt(data):
+    """Subtitrări mascate (evenimentele "caption") din fx_events.json."""
+    caps = sorted((e for e in data["events"] if e["kind"] == "caption" and e["data"].get("text")), key=lambda e: e["t0"])
+    dur, rows = data["total"] / data["fps"], []
+
+    def ts(t):
+        ms = round(max(0, t) * 1000)
+        return f"{ms // 3600000:02}:{ms // 60000 % 60:02}:{ms // 1000 % 60:02},{ms % 1000:03}"
+    for i, e in enumerate(caps):
+        a, b = e["t0"], min(e["t1"], dur)
+        if i + 1 < len(caps) and caps[i + 1]["t0"] > a:  # fără suprapuneri
+            b = min(b, caps[i + 1]["t0"])
+        if a < dur and b > a:
+            rows.append(f"{len(rows) + 1}\n{ts(a)} --> {ts(b)}\n{e['data']['text']}\n")
+    return "\n".join(rows)
+
+
+def _active(events, t, cam):
+    return [e for e in events if e["t0"] <= t <= e["t1"] and e["cam"] == cam]
+
+
+def render_fx(folder, groups, target):
+    """final.mp4 + efectele din fx_events.json (render.draw pe fiecare cadru, bip peste "bleep") -> target."""
+    data = _fx_events(folder)
+    fps, total = data["fps"], data["total"]
+    events = [e for e in data["events"] if e["kind"] in fx_render.KINDS and groups.get(fx_render.GROUPS[e["kind"]], True)]
+    starts, live = dict(data["cuts"]), None
+    partial = target.with_name("tmp-" + target.name)
+    out = open_writer(partial, SIZE)
+    for i, frame in enumerate(frames_of(folder / "final.mp4")):
+        live = starts.get(i, live)
+        t = i / fps
+        cam_ev, all_ev = _active(events, t, live), _active(events, t, None)
+        if cam_ev and str(live) in data["rects"]:  # imaginea camerei e doar în dreptunghiul ei (benzi negre în jur)
+            x, y, w, h = data["rects"][str(live)]
+            frame = frame.copy()
+            frame[y:y + h, x:x + w] = fx_render.draw(frame[y:y + h, x:x + w], cam_ev, t)
+        elif cam_ev:
+            frame = fx_render.draw(frame, cam_ev, t)
+        if all_ev:
+            frame = fx_render.draw(frame, all_ev, t)
+        out.write(frame)
+    out.release()
+    import numpy as np
+
+    wav = folder / "audio_final.wav"
+    if wav.exists():
+        with wave.open(str(wav)) as w:
+            rate = w.getframerate()
+            pcm = np.frombuffer(w.readframes(w.getnframes()), np.int16)
+        beeps = [(e["t0"], e["t1"]) for e in events if e["kind"] == "bleep"]
+        pcm = fx_bleep.apply(pcm, rate, beeps, align=True)
+        fx_wav = folder / ("audio_final_fx" + _fx_variant(groups) + ".wav")
+        _write_wav(fx_wav, pcm)
+        _mux_audio(partial, fx_wav)
+    partial.replace(target)
 
 
 def csv(cuts, total):
@@ -256,12 +332,13 @@ def convert(source, target, fmt):
 
 
 class Recorder:
-    def __init__(self, sources, audio_sources=None, boring_source=None, audio_start=None):
+    def __init__(self, sources, audio_sources=None, boring_source=None, audio_start=None, fx_shift=None):
         """sources() -> video; audio_sources(start, end) -> PCM chunk-uri pe cameră."""
         self.sources = sources
         self.audio_sources = audio_sources
         self.boring_source = boring_source  # boring(now) -> [(început, sfârșit)] în ceasul monotonic
         self.audio_start = audio_start
+        self.fx_shift = fx_shift or (lambda: 0.0)  # imaginea înregistrată la t e filmată la t - shift (ceasul evenimentelor)
         self.lock = threading.Lock()
         self.stopping = threading.Event()
         self.thread = None
@@ -272,20 +349,50 @@ class Recorder:
         self.error = None
         self.started_at = 0.0
 
-    def export(self, fmt):
-        """Calea fișierului în formatul cerut (convertit la prima cerere) sau None."""
+    def export(self, fmt, groups=None):
+        """Calea fișierului în formatul cerut (convertit la prima cerere) sau None. groups: {"captions": False, ...} doar pentru final_fx.mp4."""
         with self.lock:
             if (self.thread and self.thread.is_alive()) or not self.folder:  # nici cât se salvează
                 return None
             if fmt == "zip":
                 archive = self.folder.with_suffix(".zip")
                 return archive if archive.exists() else None
+            if fmt in ("final_fx.mp4", "captions.srt", "audio_fx.wav", "fx.zip"):
+                return self._export_fx(fmt, groups or {})
             target, source = self.folder / FILES[fmt], self.folder / FILES["mp4"]
             if not target.exists() and fmt not in MADE_AT_STOP and source.exists():
                 convert(source, target, fmt)
                 if fmt in ("mov", "vertical.mp4"):  # OpenCV scrie doar imaginea
                     _mux_audio(target, self.folder / "audio_program.wav")
             return target if target.exists() else None
+
+    def _export_fx(self, fmt, groups):
+        folder = self.folder
+        if not fx_render or not (folder / "fx_events.json").exists() or not (folder / "final.mp4").exists():
+            return None
+        var = _fx_variant(groups)
+        mp4 = folder / f"final_fx{var}.mp4"
+        if fmt == "captions.srt":
+            target = folder / "captions.srt"
+            if not target.exists():
+                target.write_text(srt(_fx_events(folder)), encoding="utf-8")
+            return target
+        if not mp4.exists():
+            render_fx(folder, groups, mp4)
+        if fmt == "final_fx.mp4":
+            return mp4
+        if fmt == "audio_fx.wav":
+            wav = folder / f"audio_final_fx{var}.wav"
+            return wav if wav.exists() else None
+        target = folder / "recording_fx.zip"
+        if not target.exists():
+            self._export_fx("captions.srt", {})
+            with zipfile.ZipFile(target.with_name("tmp-" + target.name), "w") as z:
+                for name in (mp4.name, "captions.srt", "fx_events.json", f"audio_final_fx{var}.wav"):
+                    if (folder / name).exists():
+                        z.write(folder / name, f"{folder.name}/{name}")
+            target.with_name("tmp-" + target.name).replace(target)
+        return target
 
     def status(self):
         active = bool(self.thread and self.thread.is_alive())
@@ -302,6 +409,8 @@ class Recorder:
                 self.folder.mkdir(parents=True, exist_ok=True)
                 self.frames, self.error = 0, None
                 self.started_at = time.monotonic()
+                if fx_timeline:
+                    fx_timeline.record(True)
                 if self.audio_start:
                     self.audio_start(self.started_at)
                 self.stopping.clear()
@@ -318,12 +427,28 @@ class Recorder:
                     self.thread.join()
         return self.status()
 
+    def _save_fx(self, stopped, final, log, cuts, rects):
+        """Toate evenimentele fx din timpul filmării, în secunde de la începutul filmului, pentru exporturi refăcute oricând."""
+        if not fx_timeline:
+            return
+        time.sleep(max(0.0, stopped + FX_TAIL - time.monotonic()))  # cuvintele întârziate (Whisper) ajung pe axă
+        shift, total = self.fx_shift(), len(log)
+        dur = total / FPS
+        events = []
+        for e in fx_timeline.recorded():
+            a, b = e["t0"] - self.started_at + shift, e["t1"] - self.started_at + shift
+            if b >= 0 and a <= dur:
+                events.append({**e, "mono_t0": e["t0"], "mono_t1": e["t1"], "t0": a, "t1": b})
+        data = {"started": self.started_at, "shift": shift, "fps": FPS, "total": total, "cuts": final or cuts,
+                "live_cuts": cuts, "rects": {str(c): r for c, r in rects.items()}, "events": events}
+        (self.folder / "fx_events.json").write_text(json.dumps(data), encoding="utf-8")
+
     def _run(self):
         import cv2
         import numpy as np
 
         black = np.zeros((SIZE[1], SIZE[0], 3), np.uint8)
-        writers, last, cuts, log = {}, {}, [], []
+        writers, last, cuts, log, rects, final = {}, {}, [], [], {}, None
 
         def writer(name):
             return open_writer(self.folder / name, SIZE)
@@ -340,7 +465,7 @@ class Recorder:
             frame = black.copy()
             top, left = (SIZE[1] - h) // 2, (SIZE[0] - w) // 2
             frame[top:top + h, left:left + w] = image
-            return frame
+            return frame, [left, top, w, h]
 
         try:
             writers["program"] = writer("program.mp4")
@@ -348,9 +473,10 @@ class Recorder:
             while not self.stopping.is_set():
                 live, jpegs, (scores, faces, wide) = self.sources()
                 for cam, jpeg in jpegs.items():
-                    frame = fit(jpeg)
-                    if frame is None:
+                    fitted = fit(jpeg)
+                    if fitted is None:
                         continue
+                    frame, rects[cam] = fitted
                     last[cam] = frame
                     if cam not in writers:  # cameră intrată mai târziu: negru până acum
                         writers[cam] = writer(f"cam{cam}.mp4")
@@ -420,6 +546,12 @@ class Recorder:
         except Exception as e:
             self.error = repr(e)
             print("export:", self.error)
+        try:
+            self._save_fx(stopped, final, log, cuts, rects)
+        except Exception as e:
+            print("fx_events:", repr(e))
+        if fx_timeline:
+            fx_timeline.record(False)
         archive = self.folder.with_suffix(".zip")
         partial = self.folder.with_suffix(".part")
         with zipfile.ZipFile(partial, "w") as z:  # fără compresie: MP4 e deja comprimat

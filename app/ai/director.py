@@ -16,8 +16,6 @@ HOLD = 1.5        # secunde minime pe o cameră, ca imaginea să nu sară
 MIN_SCORE = 0.3   # sub atât considerăm că pe cameră nu se întâmplă nimic (fața nemișcată dă cel mult 0.25)
 MARGIN = 0.1      # cât trebuie să fie mai bună altă cameră ca să preia
 
-FACE_WEIGHT = 0.85  # imaginea contează primul; vocea doar 0.15
-NO_MIC = 5.0        # secunde fără sunet după care microfonul nu mai contează
 FLOOR_FRAMES = 120  # ~10-15 s de istoric pentru zgomotul de fond
 
 _levels = {}   # cam -> ultimele niveluri reale (> 0)

@@ -49,19 +49,53 @@ def main():  # spawn re-importă acest fișier în worker: fără cod la nivel d
         get("/live.jpg")
     print(f"{(time.perf_counter() - t) / 20 * 1000:.1f} ms/GET /live.jpg cu efecte")
 
-    # analyze_fx pe un cadru real: un singur worker, pornit și oprit aici
-    server.FX_WORKERS, server.FX_FPS = 1, 5
+    # analyze_fx pe cadre reale: 2 workeri (cam % 2), camera 1 = live/hot, camera 2 = rest
+    server.FX_WORKERS, server.FX_FPS_HI, server.FX_FPS_LO = 2, 15, 4
     server.fx_timeline.clear()
     server.fx_engine.reset()
+    real_hot, server.hot_cams = server.hot_cams, lambda: {1}
     threading.Thread(target=server.analyze_fx, daemon=True).start()
     t0 = time.time()
     for _ in range(150):  # prima rulare încarcă modelele (câteva secunde)
-        server.ingest(1, jpeg, 0.02, 0)
-        time.sleep(0.2)
-        if server.fx_engine.status()["last"].get("vision"):
+        for cam in (1, 2):
+            server.ingest(cam, jpeg, 0.02, 0)
+        time.sleep(0.1)
+        if server.fx_engine.status()["last"].get("vision") and all(server.analysis_count["fx"].get(c) for c in (1, 2)):
             break
     print(f"primul rezultat vision după {time.time() - t0:.1f} s")
     assert server.fx_engine.status()["last"].get("vision"), "analyze_fx nu a dat rezultat"
+    time.sleep(1.0)  # ambii workeri încălziți
+    c0 = dict(server.analysis_count["fx"])
+    for _ in range(75):  # ~3 s
+        for cam in (1, 2):
+            server.ingest(cam, jpeg, 0.02, 0)
+        time.sleep(0.04)
+    n1, n2 = (server.analysis_count["fx"][c] - c0.get(c, 0) for c in (1, 2))
+    print(f"fx în 3 s: cam1 (hot) {n1}, cam2 (lo) {n2}")
+    assert n1 > n2 >= 1, (n1, n2)
+    server.hot_cams = real_hot  # cu 2 camere: live + cealaltă
+    server.manual = 1
+    server.tick(0.1)
+    assert server.hot_cams() == {1, 2}
+
+    # "lost" pe camera ne-live: taie pe ea cât ține evenimentul; /live manual câștigă
+    server.manual = None
+    server.fx_timeline.clear()
+    for cam in (1, 2):
+        server.ingest(cam, jpeg, 0.02, 0)
+    now = time.monotonic()
+    server.fx_timeline.add("lost", 2, now - server.delay - 0.5, now + 5)
+    server.tick(0.1)
+    cams = json.loads(get("/cameras"))
+    assert cams["live"] == 2 and cams["override"] == "lost", cams
+    assert json.loads(get("/brain"))["reason"]["rule"] == "lost"
+    server.manual = 1
+    server.tick(0.1)
+    assert json.loads(get("/cameras"))["live"] == 1  # manualul câștigă
+    server.manual = None
+    server.fx_timeline.clear()
+    server.tick(0.1)
+    assert json.loads(get("/cameras"))["override"] is None
     server.fx_timeline.clear()
     httpd.shutdown()
     print("ok", flush=True)

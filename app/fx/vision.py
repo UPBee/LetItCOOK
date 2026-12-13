@@ -7,7 +7,9 @@ Mâini: MediaPipe HandLandmarker + reguli geometrice. NSFW: NudeNet 320n (YOLOv8
 Test: .venv/bin/python -m fx.vision
 """
 import math
+import os
 import time
+from collections import deque
 import urllib.request
 from pathlib import Path
 
@@ -34,9 +36,12 @@ NSFW_LABELS = [
     "FEET_COVERED", "ARMPITS_COVERED", "ARMPITS_EXPOSED", "FACE_MALE", "BELLY_EXPOSED",
     "MALE_GENITALIA_EXPOSED", "ANUS_COVERED", "FEMALE_BREAST_COVERED", "BUTTOCKS_COVERED"]
 SHOWN = {"FEMALE_BREAST_EXPOSED", "FEMALE_GENITALIA_EXPOSED", "MALE_GENITALIA_EXPOSED", "BUTTOCKS_EXPOSED", "ANUS_EXPOSED"}
-EMPTY = {"hands": [], "nsfw": []}
+VIDEO = os.environ.get("HANDS_MODE", "video") != "image"  # VIDEO = urmărire între cadre (mai rapid, mai stabil)
+CONFIRM_WINDOW = 0.6  # s: gestul "middle" trebuie văzut în >=2 din ultimele 3 probe ale camerei, din această fereastră
 
-_hands = None       # HandLandmarker, creat o dată per proces
+_hands = {}         # cam -> HandLandmarker (VIDEO: starea de urmărire e per cameră, deci per proces o cameră = un obiect)
+_ts = {}            # cam -> ultimul timestamp_ms dat landmarker-ului (strict crescător)
+_votes = {}         # cam -> deque[(stamp, bool middle)] ultimele 3 probe
 _nsfw = None        # ("ort", sesiune, nume intrare) | ("cv", net) | False = indisponibil
 _cache = {}         # cam -> (moment, regiuni)
 _warned = set()
@@ -48,17 +53,17 @@ def _warn(key, msg):
         print("[fx.vision]", msg)
 
 
-def _hand_landmarker():
-    global _hands
-    if _hands is None:
+def _hand_landmarker(cam=0):
+    key = cam if VIDEO else None
+    if key not in _hands:
         if not HAND_MODEL.exists():
             print("[fx.vision] descarc hand_landmarker.task ...")
             MODELS.mkdir(exist_ok=True)
             urllib.request.urlretrieve(HAND_URL, HAND_MODEL)  # ridică excepție dacă pică: prinsă în analyze
-        _hands = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+        _hands[key] = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=str(HAND_MODEL)),
-            running_mode=vision.RunningMode.IMAGE, num_hands=4))
-    return _hands
+            running_mode=vision.RunningMode.VIDEO if VIDEO else vision.RunningMode.IMAGE, num_hands=4))
+    return _hands[key]
 
 
 def classify(p):
@@ -95,16 +100,38 @@ def _hand(p, score):
     return hand
 
 
-def _find_hands(bgr):
+def _find_hands(bgr, cam=0, stamp=None):
     h, w = bgr.shape[:2]
     if w > MAX_W:
         bgr = cv2.resize(bgr, (MAX_W, round(h * MAX_W / w)), interpolation=cv2.INTER_AREA)
     rgb = np.ascontiguousarray(cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB))
-    res = _hand_landmarker().detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+    img = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+    if VIDEO:
+        ms = int((time.monotonic() if stamp is None else stamp) * 1000)
+        ms = _ts[cam] = ms if ms > _ts.get(cam, -1) else _ts[cam] + 1  # strict crescător per cameră
+        res = _hand_landmarker(cam).detect_for_video(img, ms)
+    else:
+        res = _hand_landmarker().detect(img)
     out = []
     for lm, cat in zip(res.hand_landmarks, res.handedness):
         out.append(_hand(np.array([(q.x, q.y) for q in lm]), cat[0].score))
     return out
+
+
+def _confirm(cam, stamp, hands):
+    """Middle finger: doar dacă e văzut în >=2 din ultimele 3 probe ale camerei. Pune "raw_gesture" și "since"
+    (primul stamp al seriei, ca blur-ul să acopere și începutul)."""
+    v = _votes.setdefault(cam, deque(maxlen=3))
+    mid = any(h["gesture"] == "middle" for h in hands)
+    v.append((stamp, mid))
+    seen = [t for t, m in v if m and 0 <= stamp - t <= CONFIRM_WINDOW]
+    ok = len(seen) >= 2
+    for h in hands:
+        h["raw_gesture"] = h["gesture"]
+        if h["gesture"] == "middle":
+            h["since"] = min(seen)
+            if not ok:
+                h["gesture"] = None
 
 
 def _nsfw_model():
@@ -187,11 +214,12 @@ def analyze(cam, jpeg, stamp=None):
         _warn("decode", f"cadru prost: {e}")
         return {"hands": [], "nsfw": []}
     out = {"hands": [], "nsfw": []}
+    now = stamp if stamp is not None else time.monotonic()
     try:
-        out["hands"] = _find_hands(bgr)
+        out["hands"] = _find_hands(bgr, cam, now)
+        _confirm(cam, now, out["hands"])
     except Exception as e:
         _warn("hands", f"mâini: {e!r}")
-    now = stamp if stamp is not None else time.monotonic()
     last = _cache.get(cam)
     if last and 0 <= now - last[0] < NSFW_EVERY:
         out["nsfw"] = last[1]
@@ -241,13 +269,23 @@ def _selftest():
     assert analyze(0, b"garbage") == {"hands": [], "nsfw": []}
     assert analyze(0, b"") == {"hands": [], "nsfw": []}
     print("garbage ok")
+    mid = lambda: [{"gesture": "middle"}]
+    _votes.pop(77, None)
+    a, b, c = mid(), mid(), [{"gesture": "open"}]
+    _confirm(77, 1.0, a)
+    assert a[0]["gesture"] is None and a[0]["raw_gesture"] == "middle"  # prima probă: nu încă
+    _confirm(77, 1.1, b)
+    assert b[0]["gesture"] == "middle" and b[0]["since"] == 1.0, b  # a doua: confirmat, începe de la prima
+    _confirm(77, 1.2, c)
+    assert c[0]["gesture"] == "open"
+    print("confirm ok")
 
     S = Path("/tmp/claude-1000/s/293033130241/scratchpad")
-    for name, want in (("pointing_up", "point"), ("thumbs_up", "thumbs_up")):
+    for cam, (name, want) in enumerate((("pointing_up", "point"), ("thumbs_up", "thumbs_up")), 10):
         f = S / f"{name}.jpg"
         if not f.exists():
             urllib.request.urlretrieve(f"https://storage.googleapis.com/mediapipe-tasks/gesture_recognizer/{name}.jpg", f)
-        r = analyze(1, f.read_bytes())
+        r = analyze(cam, f.read_bytes())
         print(name, r["hands"])
         assert r["hands"] and r["hands"][0]["gesture"] == want, (name, r)
     p = analyze(2, (S / "pointing_up.jpg").read_bytes())["hands"][0]

@@ -8,11 +8,12 @@ import re
 import shutil
 import sys
 import sqlite3
-import unicodedata
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+from . import words as W
 
 DIR = Path(__file__).with_name("logos")
 PNG = DIR / "png"
@@ -55,8 +56,7 @@ _cache = {}
 
 
 def _norm(s):
-    s = unicodedata.normalize("NFKD", s.lower())
-    return re.sub(r"[^a-z0-9]", "", "".join(c for c in s if not unicodedata.combining(c)))
+    return re.sub(r"[^a-z0-9]", "", W.fold(s))
 
 
 def _rgb(h):
@@ -91,7 +91,7 @@ def _placeholder(path, name, bg, fg):
             cv2.circle(m, c, 24, 255, -1)
         img[..., :3] = _rgb(bg)[::-1]
         img[..., 3] = m
-        txt = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+        txt = W.fold(name, False).encode("ascii", "ignore").decode()
         sc = 2.4
         while cv2.getTextSize(txt, cv2.FONT_HERSHEY_DUPLEX, sc, 6)[0][0] > w - 56:
             sc -= .2

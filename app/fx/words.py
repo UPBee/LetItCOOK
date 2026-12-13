@@ -1,41 +1,102 @@
-"""Potrivire de tipare pe cuvinte finale: înjurături, branduri, subtitrări, declanșatori. Fără ML."""
+"""Potrivire de tipare pe cuvinte finale: înjurături (română + engleză), branduri, subtitrări, declanșatori. Fără ML."""
 import re
 import unicodedata
 
 _TOK = re.compile(r"[\w*@#$]+")
+_W = r"[\w*@#$]+"
+_SEP = "-'’‐‑"
+_CMP = re.compile(rf"{_W}(?:[{_SEP}]{_W})*")  # token compus: "futu-ți", "mă-ta", "du-te-n"
 _P = "[*@#$]"
 
-# Potrivire pe token întreg: "class", "assess", "futbol" nu pot fi false pozitive.
+# Potrivire pe token întreg, după fold() (fără diacritice, litere mici): "pulover", "curat", "pizza", "futbol"
+# nu pot fi false pozitive. Un token compus e rău dacă el întreg SAU o parte a lui (despărțită la - ') e rea.
+#   TARE  (_HARD): mereu bip + mascare. Română: pulă, pizdă, muie, fute-ți/futut, coaie, căcat, curvă, târfă,
+#         bulangiu, poponar, sugaci, labagiu, sloboz, sictir, mă-tii/mă-sii (insulte la mamă); engleză: fuck, shit...
+#   BLÂND (_MILD): doar cu mild=True: dracu, naiba, belea, nenorocit, jeg, laba (și "laba piciorului"), cur/curul
+#         singur (și în "cur de apă"), mă-ta singur, "pana mea" (eufemism). Oprite implicit.
+#   CONTEXT (în _spans): "pe/în/prin/până mă-ta|mata|mătii" și "în/prin/pe cur(ul)" sunt TARI.
+#   Whisper se autocenzurează: "p***", "f***", "***" sunt tratate ca înjurături (bip) și rămân așa în subtitrare.
 _HARD = re.compile("|".join([
+    # --- engleză
     r"(mother|bull)?f+u+c+k\w*", rf"f{_P}+c?k\w*", r"fck(ing)?", r"mf",
     r"(bull|dip|horse)?shit\w*", rf"sh{_P}+t\w*",
     r"bitch\w*", rf"b{_P}+tch\w*", r"asshole\w*", r"dumbass\w*", r"jackass\w*",
     r"cunt\w*", r"pussy|pussies", r"dickhead\w*", r"dick", r"cock", r"twat", r"wanker\w*",
     r"bastard\w*", r"slut\w*", r"whore\w*",
-    r"pul[aei]|pulii|pulamea|pulica", r"pizd\w*", r"muie\w*", r"fut|futu|futui|futut\w*|fute|futem|futeti",
-    r"cacat\w*", r"coaie\w*", r"curv[aei]\w*", r"sugi", r"labagiu\w*", r"pizdamati",
-]) .join(["^(?:", ")$"]))
-# Cuvinte blânde, oprite implicit.
-_MILD = re.compile(r"^(?:damn\w*|hell|crap\w*|piss\w*|ass|dracu\w*|drac|naiba|naibii|belea|nenorocit\w*|jeg)$")
+    # --- română
+    r"pul(a|ei|ii|i|ele|elor|ica|amea|os|oi)",
+    r"pizd\w*",
+    r"mui+e(?!r)\w*|muia|muii|muist\w*|muiste",           # nu "muiere" (= femeie)
+    r"fut(u|ui|ut\w*|ai|e|em|eti|ea|eam|ere|and|i)?",     # nu "futbol", "futuristic"
+    r"cacat\w*|cacan\w*",                                 # nu "cacao"
+    r"fatut\w*",                                          # Whisper (base) aude "futut" ca "fătut"
+    r"coaie\w*|coi",
+    r"curv(a|e|o|ei|ele|elor|ar\w*|ist\w*|asc\w*)",       # nu "curvatura"
+    r"tarf(a|e|ei|elor|o)",
+    r"bulangi\w*", r"poponar\w*", r"pederast\w*", r"sugaci\w*", r"sug[ei]-o", r"labagi\w*", r"sloboz\w*", r"sictir\w*",
+    r"ma-tii", r"ma-sii", r"pizdamati",
+    # --- autocenzură Whisper
+    r"\w?\*{3,}\w*", r"\w\*\*",
+]).join(["^(?:", ")$"]))
+_MILD = re.compile(r"^(?:damn\w*|hell|crap\w*|piss\w*|ass|dracu\w*|drac|naiba|naibii|belea|nenorocit\w*|jeg\w*"
+                   r"|laba|labe|labele|cur|curu|curul|curului|ma-ta|ma-sa)$")
+_OK = {"muiere", "muieri", "muierii", "muierea", "muiereasca"}
+_MOTHER = {"mata", "ma-ta", "matii", "ma-tii", "ma-sa", "masii", "ma-sii"}
+_PREP = {"pe", "in", "prin", "pana"}
 
 
-def _norm(tok):
-    s = unicodedata.normalize("NFKD", tok.lower())
+def fold(text, lower=True):
+    """Fără diacritice (NFKD); lower=False păstrează litera mare. Singurul loc de normalizare."""
+    s = unicodedata.normalize("NFKD", text.lower() if lower else text)
     return "".join(c for c in s if not unicodedata.combining(c))
 
 
-def _bad(tok, mild=False):
-    n = _norm(tok)
-    return bool(_HARD.match(n) or (mild and _MILD.match(n)))
+_norm = fold
+
+
+def _bad_n(n, mild):
+    if n in _OK:
+        return False
+    parts = [n] + (re.split(f"[{_SEP}]", n) if re.search(f"[{_SEP}]", n) else [])
+    return any(_HARD.match(p) or (mild and _MILD.match(p)) for p in parts)
+
+
+def _spans(text, mild=False):
+    """[(start, end)] ale tokenilor răi, cu context (token anterior/următor) pentru insulte la mamă și 'în cur'."""
+    ms = list(_CMP.finditer(text))
+    ns = [fold(m.group()) for m in ms]
+    out = []
+    for i, (m, n) in enumerate(zip(ms, ns)):
+        prev = ns[i - 1] if i else ""
+        nxt = ns[i + 1] if i + 1 < len(ns) else ""
+        if (_bad_n(n, mild) or (n in _MOTHER and prev in _PREP) or (n in ("cur", "curu", "curul") and prev in ("in", "prin", "pe"))
+                or (mild and n == "pana" and nxt in ("mea", "ta"))):
+            out.append(m.span())
+    return out
 
 
 def profanity(text, mild=False):
-    return any(_bad(t, mild) for t in _TOK.findall(text))
+    return bool(_spans(text, mild))
+
+
+def flags(texts, mild=False):
+    """Pentru o listă de cuvinte consecutive: [bool] per cuvânt, cu context între cuvinte vecine ('pe mă-ta')."""
+    pos, s = [], ""
+    for t in texts:
+        pos.append((len(s), len(s) + len(t)))
+        s += t + " "
+    sp = _spans(s, mild)
+    return [any(a < e and b > st for st, e in sp) for a, b in pos]
 
 
 def mask(text, mild=False):
-    """'fuck' -> 'f***': prima literă rămâne, punctuația nu e atinsă."""
-    return _TOK.sub(lambda m: m.group()[0] + "*" * (len(m.group()) - 1) if _bad(m.group(), mild) and len(m.group()) > 1 and "*" not in m.group() else m.group(), text)
+    """'fuck' -> 'f***', 'futu-ți' -> 'f***-**': prima literă rămâne, punctuația nu e atinsă."""
+    out, last = [], 0
+    for a, b in _spans(text, mild):
+        t = text[a:b]
+        out += [text[last:a], t if "*" in t or len(t) < 2 else t[0] + re.sub(r"\w", "*", t[1:])]
+        last = b
+    return "".join(out) + text[last:]
 
 
 def _find(phrase):
@@ -100,17 +161,62 @@ def triggers(text):
     return [k for k, rx in _TRIG.items() if rx.search(t)]
 
 
+_RO_POS = [  # strong: bip + mascare
+    "du-te în pula mea", "dute-n pula mea de aici", "ce pulă mare ai", "pulele lor sunt proaste", "are pula mică",
+    "pizda mă-tii", "în pizda mă-tii de treabă", "du-te-n pizda masii", "ce pizdă", "pizdei lui", "hei pizdo", "băi pizdelor",
+    "muie Dinamo", "muia ta", "ia muie", "dă-i muie", "muii și atât",
+    "futu-ți mama mă", "futu-ti morții mă-tii", "futu-ți", "te fut în gură", "fute-mă", "te futem", "futeți-vă", "e futut de tot",
+    "futută de viață", "ți-am futut", "fututul mă-tii", "ce să fut", "futai",
+    "coaie ce nasol", "mi-a luat coaiele", "ești un coi", "ce căcat", "cacat pe tine", "mare căcănar", "ce cacat e asta",
+    "bagă-te prin cur", "te-ai dus în cur",
+    "ești o curvă", "curva dracului", "ce curve", "hei curvo", "curvele astea", "ești o târfă", "tarfa asta", "doar târfe",
+    "ce bulangiu", "niște bulangii", "ești poponar", "poponarii ăia", "sugaciule", "labagiu nenorocit", "sloboz pe tine",
+    "mergi pe mă-ta", "pe mata să te duci", "în mă-ta", "du-te pe ma-ta", "ma-tii", "sictir mă", "sugi-o mă",
+    "p***", "f***", "***", "ce p*** mea", "this is fucking great", "ce shit", "băi fuck",
+    "Pizdă", "PULA MEA", "PuLă", "futu-ţi mama mă", "muie, bă!", "şi curva",
+]
+_RO_NEG = [  # curate: nu trebuie să sune
+    "pulover roșu", "o pulbere albă", "pulpa de pui", "pulsul e normal", "polul nord", "cură de slăbire", "apă curentă",
+    "e curat aici", "curentul a căzut", "cursa de mașini", "curtea mare", "am curs la facultate",
+    "curbă periculoasă", "curvatura spațiului", "curajul e important", "curiozitate mare", "cureaua mea", "curs valutar",
+    "futbol pe stadion", "jucăm fotbal", "viitorul e bun", "futuristic design", "fuel pentru mașină", "fusul orar",
+    "mata e pisica mea", "matematica e grea", "mătasea e scumpă", "pe masa din bucătărie", "mama mea gătește", "mama ta e acasă",
+    "pizza cu salam", "pizzeria din colț", "pizza margherita", "piața centrală",
+    "muierea din sat", "mulțumesc mult", "muzică bună", "mușchi tare",
+    "cacao cu lapte", "cacaval prăjit", "coafor bun", "coif de fier", "coală de hârtie", "coajă de nucă", "cocoș mare",
+    "tartă cu mere", "tarifele sunt mari", "bulgăre de zăpadă", "bulevardul mare", "popor mare", "popa din sat",
+    "sugar free", "suc de portocale", "puiul meu", "pulsar luminos", "pustiul meu",
+    "laba piciorului doare", "laba ursului", "ne vedem la Lidl", "Lay's și Coca-Cola", "Selly și eMAG", "salut, ce faci?",
+    "cum a fost ziua", "e super tare", "bună seara tuturor", "hai să vedem", "sunt foarte fericit", "dracu știe", "naiba știe",
+    "ce belea", "un jeg", "pana mea", "class assess", "Scunthorpe", "Cockburn", "cu mă-ta în vizită", "curul meu",
+]
+_RO_MILD = ["dracu știe", "laba piciorului", "pana mea", "mă-ta", "naiba", "curul", "ce belea", "un jeg", "nenorocitul"]
+
+
 def _test():
-    for s in ["fuck", "Fucking hell", "f*ck", "f**k", "What the shit", "bitch", "asshole", "motherfucker",
-              "pula mea", "Pizdă", "muie", "futu-ți", "căcat", "coaie", "bullshit"]:
+    for s in _RO_POS:
         assert profanity(s), s
-    for s in ["class", "assess", "Scunthorpe", "futbol", "fuel", "pulover", "shiitake", "Cockburn", "pizza",
-              "classic", "assistant", "push", "mass", "f***"]:
+        assert mask(s) != s or "*" in s, s
+    for s in _RO_NEG:
+        assert not profanity(s), s
+        assert mask(s) == s, s
+    for s in _RO_MILD:
+        assert profanity(s, mild=True), s
+    print(len(_RO_POS), "pozitive,", len(_RO_NEG), "negative,", len(_RO_MILD), "blânde")
+    for s in ["Fucking hell", "What the shit", "bitch", "asshole", "motherfucker", "bullshit", "f*ck", "f**k"]:
+        assert profanity(s), s
+    for s in ["classic", "assistant", "push", "mass", "shiitake"]:
         assert not profanity(s), s
     assert not profanity("dracu") and profanity("dracu", mild=True) and profanity("Damn it", mild=True)
     assert mask("Fuck, this shit!") == "F***, this s***!", mask("Fuck, this shit!")
     assert mask("class assess") == "class assess"
     assert mask("căcat") == "c****"
+    assert mask("futu-ți mama") == "f***-** mama", mask("futu-ți mama")
+    assert mask("Du-te în pula mea!") == "Du-te în p*** mea!", mask("Du-te în pula mea!")
+    assert mask("pe mă-ta") == "pe m*-**", mask("pe mă-ta")
+    assert mask("ce f***") == "ce f***"
+    assert flags(["du-te", "pe", "mă-ta", "mă"]) == [False, False, True, False]
+    assert flags(["mama", "ta"]) == [False, False] and flags(["pe", "pula"]) == [False, True]
 
     global _find
     _find = {"red bull": "redbull", "coca cola": "cocacola", "nike": "nike", "red": "wrong"}.get

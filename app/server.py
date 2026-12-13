@@ -57,8 +57,13 @@ MAX_FRAME = 2_000_000
 STALE_MS = 3000
 FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru video și server
 FX_WORKERS = max(1, int(os.environ.get("FX_WORKERS", "2")))
-FX_FPS = float(os.environ.get("FX_FPS", "5"))  # analize fx pe secundă pe cameră
-ANALYSIS_FPS = float(os.environ.get("ANALYSIS_FPS", "10"))  # analize pe secundă pe cameră; mai des doar ardea procesorul
+# analize pe secundă pe cameră: HI = camera live și următoarea aleasă de regie, LO = restul (mai des doar arde procesorul)
+FACE_FPS_HI = float(os.environ.get("FACE_FPS_HI", "25"))
+FACE_FPS_LO = float(os.environ.get("FACE_FPS_LO") or os.environ.get("ANALYSIS_FPS", "8"))
+FX_FPS_HI = float(os.environ.get("FX_FPS_HI", "15"))
+FX_FPS_LO = float(os.environ.get("FX_FPS_LO") or os.environ.get("FX_FPS", "4"))
+ANALYSIS_FPS, FX_FPS = FACE_FPS_LO, FX_FPS_LO  # nume vechi
+analysis_count = {"faces": {}, "fx": {}}  # cam -> câte cadre trimise la analiză (debug/test)
 
 
 def _worker_init():
@@ -202,7 +207,7 @@ def record_boring(now):
     return [(a + delay, b + delay) for a, b in scene.boring(now)]
 
 
-recorder = Recorder(record_sources, record_audio, record_boring, begin_audio_recording)
+recorder = Recorder(record_sources, record_audio, record_boring, begin_audio_recording, lambda: delay)
 
 
 def ingest(cam, jpeg, level, rtt, ip="webrtc"):
@@ -296,15 +301,21 @@ def tick(dt=0.0):
         scores = {c["id"]: c["score"] for c in active}
         wide_now = wide if wide is not None else wide_guess if wide_guess in scores else None
         live = editor.step(scores, {c["id"]: c["face"] for c in active}, wide_now, now)
+        override = None
         if manual in scores:
             live = manual
+        elif fx_timeline and fx_render.enabled["edits"]:  # "pare pierdut" activ la cadrul servit acum: taie pe el
+            lost = next((cam for cam in scores if any(e["kind"] == "lost" and e["cam"] == cam
+                                                     for e in fx_timeline.at(cam, now - delay))), None)
+            if lost is not None:
+                live, override = lost, "lost"
         if live is not None:
             screen_time[live] = screen_time.get(live, 0.0) + dt
         for c in active:
             c["screen_time"] = round(screen_time.get(c["id"], 0.0), 1)
         history.append((now, scores, {c["id"]: c["face"] for c in active}, wide_now))
         brain.append((now, scores, {c["id"]: c["voice"] if c["mic"] else None for c in active}, live))
-        snapshot = {"live": live, "mode": "auto" if manual is None else "manual",
+        snapshot = {"live": live, "mode": "auto" if manual is None else "manual", "override": override,
                     "wide": wide_now, "delay_ms": round(delay * 1000), "profile": profile, "cameras": active}
 
 
@@ -383,6 +394,8 @@ def regie():
             out["next"] = {"in": round(nxt[0] - (now - lag), 1), "cam": nxt[1], **nxt[2]}
     elif shot.get("mode") == "manual":
         out["reason"] = {"rule": "manual", "text": f"ai ales tu CAM {shot.get('live')} (MANUAL)"}
+    if shot.get("override") == "lost":
+        out["reason"] = {"rule": "lost", "text": f"CAM {shot.get('live')}: cineva pare pierdut (tăiere automată)"}
     return out
 
 
@@ -393,6 +406,32 @@ def direct():
         now = time.monotonic()
         tick(now - last)
         last = now
+
+
+def hot_cams():
+    """Camera live și următoarea aleasă de regie (altfel cea cu scorul cel mai mare). Sub lock."""
+    nxt = None
+    try:
+        up = editor.upcoming() if manual is None else None
+        nxt = up[1] if up else None
+    except Exception:
+        pass
+    if nxt is None:
+        rest = [(c["score"] or 0.0, c["id"]) for c in snapshot.get("cameras", []) if c["id"] != live]
+        nxt = max(rest)[1] if rest else None
+    return {live, nxt}
+
+
+def due(now, done, last, hi, lo):
+    """[(cam, jpeg, taken)] pentru camerele cu cadru nou și rata lor la zi (hi pentru hot_cams, altfel lo).
+    `taken` e momentul filmării, același ceas ca la randare. Sub lock."""
+    hot = hot_cams()
+    out = []
+    for cam, c in cameras.items():
+        taken, jpeg = c["frames"][-1]
+        if done.get(cam) != taken and now - last.get(cam, 0.0) >= 1 / (hi if cam in hot else lo):
+            out.append((cam, jpeg, taken))
+    return out
 
 
 def analyze_faces():
@@ -420,8 +459,7 @@ def analyze_faces():
     while True:
         now = time.monotonic()
         with lock:
-            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items()
-                   if done.get(cam) != c["time"] and now - last.get(cam, 0.0) >= 1 / ANALYSIS_FPS]
+            new = due(now, done, last, FACE_FPS_HI, FACE_FPS_LO)
         for cam, jpeg, stamp in new:
             if cam in running:
                 continue
@@ -435,6 +473,7 @@ def analyze_faces():
             except RuntimeError:  # serverul se oprește
                 return
             done[cam], last[cam] = stamp, now
+            analysis_count["faces"][cam] = analysis_count["faces"].get(cam, 0) + 1
             jpeg_of[cam] = jpeg
         for cam, (job, stamp, pool) in list(running.items()):
             if job.done():
@@ -478,27 +517,29 @@ def analyze_fx():
     from concurrent.futures.process import BrokenProcessPool
 
     def pool():  # spawn, nu fork: firele serverului (OpenCV în /live.jpg) pot bloca un proces copiat în mijlocul lor
-        return ProcessPoolExecutor(max_workers=FX_WORKERS, initializer=_worker_init, mp_context=multiprocessing.get_context("spawn"))
+        return ProcessPoolExecutor(max_workers=1, initializer=_worker_init, mp_context=multiprocessing.get_context("spawn"))
 
-    ex = pool()
+    # câte un proces per grup de camere (cam % FX_WORKERS): urmărirea mâinilor (VIDEO) ține starea per cameră
+    exs = [pool() for _ in range(FX_WORKERS)]
     done, running, last = {}, {}, {}
     while True:
         now = time.monotonic()
         with lock:
-            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items()
-                   if done.get(cam) != c["time"] and now - last.get(cam, 0.0) >= 1 / FX_FPS]
+            new = due(now, done, last, FX_FPS_HI, FX_FPS_LO)
         for cam, jpeg, stamp in new:
-            if cam in running or len(running) >= FX_WORKERS:
+            slot = cam % len(exs)
+            if cam in running or any(c % len(exs) == slot for c in running):  # slot ocupat: sărim, fără coadă
                 continue
             try:
-                running[cam] = ex.submit(_fx_analyze, cam, jpeg, stamp), stamp
+                running[cam] = exs[slot].submit(_fx_analyze, cam, jpeg, stamp), stamp
             except BrokenProcessPool:
                 print("[fx] procesul vision a murit, pornesc altul")
-                ex = pool()
+                exs[slot] = pool()
                 continue
             except RuntimeError:  # serverul se oprește
                 return
             done[cam], last[cam] = stamp, now
+            analysis_count["fx"][cam] = analysis_count["fx"].get(cam, 0) + 1
         for cam, (job, stamp) in list(running.items()):
             if job.done():
                 del running[cam]
@@ -506,8 +547,8 @@ def analyze_fx():
                     fx_engine.on_vision(cam, stamp, job.result())
                 except BrokenProcessPool:
                     print("[fx] procesul vision a murit, pornesc altul")
-                    ex.shutdown(wait=False, cancel_futures=True)
-                    ex = pool()
+                    exs[cam % len(exs)].shutdown(wait=False, cancel_futures=True)
+                    exs[cam % len(exs)] = pool()
                 except Exception as e:
                     print(f"[fx] vision, camera {cam}: {e!r}")
                     time.sleep(1)
@@ -609,7 +650,8 @@ class Handler(BaseHTTPRequestHandler):
         fmt = path.removeprefix("/recording.")
         if fmt != path and (fmt == "zip" or fmt in FILES):
             try:
-                file = recorder.export(fmt)
+                flags = parse_qs(urlparse(self.path).query)  # ?captions=0&censor=0&edits=0 pentru final_fx.mp4
+                file = recorder.export(fmt, {g: flags[g][0] != "0" for g in ("captions", "censor", "edits") if g in flags})
             except Exception as e:
                 return self.reply({"error": f"conversia a eșuat: {e}"}, status=500)
             return self.download(file, mimetypes.guess_type(path)[0] or "application/octet-stream")
@@ -760,8 +802,11 @@ def start_fx():
         threading.Thread(target=analyze_fx, daemon=True).start()
     except Exception as e:
         return print("[fx] efecte oprite:", repr(e))
-    model = os.environ.get("WHISPER_MODEL") or "small"
-    print(f"[fx] efecte pornite: vision x{FX_WORKERS} @{FX_FPS:g}fps, " +
+    model = fx_transcribe.status().get("model") or fx_transcribe._name()
+    if whisper and LAG < 8 and not fx_transcribe.cuda():
+        print(f"[fx] ATENȚIE: transcrierea rulează pe procesor (întârziere medie ~7 s): subtitrările/bip-urile pot sosi după ce cadrul a fost arătat. "
+              f"Pornește cu LAG=8 (acum {LAG:g}) ca buffer-ul să le acopere.")
+    print(f"[fx] efecte pornite: vision x{FX_WORKERS} @{FX_FPS_HI:g}/{FX_FPS_LO:g}fps (hi/lo), " +
           (f"whisper {model}/cpu (CUDA dacă există)" if whisper else "fără transcriere (lipsește faster-whisper)"))
 
 

@@ -25,3 +25,7 @@
 <a href="https://upbee.github.io/LetItCOOK/"><img src="site/readme/09-finale.jpg" width="100%" alt="The future starts on set. You're already ahead."></a>
 
 <p align="center"><sub>LetItCOOK · Hackstage Hackathon 2026 · <a href="PORNIRE.md">run it yourself</a></sub></p>
+
+## Credits
+
+Emoji graphics: Twemoji by Twitter/X and contributors, CC-BY 4.0 (https://github.com/jdecked/twemoji).

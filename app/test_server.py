@@ -68,20 +68,21 @@ else:
 
     jpeg = cv2.imencode(".jpg", np.full((640, 360, 3), 200, np.uint8))[1].tobytes()  # verticală
     recorder.ROOT = Path(tempfile.mkdtemp())
+    recorder.FX_TAIL = 0
     rec = recorder.Recorder(lambda: (1, {1: jpeg}, ({1: 0.9}, {1: None}, None)))
     rec.start()
     time.sleep(1.2)
     done = rec.stop(wait=True)
     assert done["download"] and not done["error"], done
     names = zipfile.ZipFile(rec.folder.with_suffix(".zip")).namelist()
-    assert sorted(n.split("/")[1] for n in names) == ["CITESTE.txt", "cam1.mp4", "cuts.csv", "final.mp4", "final.xml",
+    assert sorted(n.split("/")[1] for n in names) == ["CITESTE.txt", "cam1.mp4", "cuts.csv", "final.mp4", "final.xml", "fx_events.json",
                                                     "markers.csv", "markers_resolve.edl", "program.mp4",
                                                     "scores.json", "timeline.edl", "timeline.xml"]
     assert "1,1,0.0," in (rec.folder / "cuts.csv").read_text()
     assert "00:00:00:00" in (rec.folder / "timeline.edl").read_text()
 
     server.recorder = rec  # fiecare format, cerut prin HTTP
-    for fmt in ["zip", *recorder.FILES]:
+    for fmt in ["zip", *(f for f in recorder.FILES if f not in ("captions.srt", "audio_fx.wav"))]:  # fără sunet și fără subtitrări; testate în test_export_fx.py
         assert len(urlopen(f"{base}/recording.{fmt}", timeout=60).read()) > 20, fmt
     for name, size in [("program.mov", recorder.SIZE), ("program.webm", recorder.SIZE), ("vertical.mp4", (720, 1280))]:
         video = cv2.VideoCapture(str(rec.folder / name))

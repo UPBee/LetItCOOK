@@ -24,7 +24,6 @@ except Exception:
 
 WINDOW = 2.0          # secunde analizate pentru ritm și corelație
 RATE = 20             # Hz, grila pe care se compară gura și sunetul
-LEAD = 0.3            # gura vine cu până la atât înaintea vocii
 BAND = (2.0, 7.0)     # Hz, ritmul silabelor
 CHEW = (0.7, 2.0)     # Hz, ritmul mestecatului
 RHYTHM_FULL = 0.03    # amplitudinea (RMS) gurii în banda silabelor care dă ritm 1

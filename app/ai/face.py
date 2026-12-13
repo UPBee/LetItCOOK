@@ -11,7 +11,7 @@ import itertools
 import math
 import os
 import time
-from collections import deque, namedtuple
+from collections import namedtuple
 from pathlib import Path
 
 import cv2
@@ -45,15 +45,24 @@ MOUTH_SHAPES = ("mouthFunnel", "mouthPucker", "mouthPressLeft", "mouthPressRight
 # repere MediaPipe: interiorul buzelor, înălțimea feței, nasul și colțurile ochilor
 UPPER_LIP, LOWER_LIP, FOREHEAD, CHIN, NOSE, EYE_R, EYE_L = 13, 14, 10, 152, 1, 33, 263
 
-_landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
-    base_options=BaseOptions(model_asset_path=str(MODEL)),
-    running_mode=vision.RunningMode.IMAGE,
-    num_faces=MAX_FACES,
-    min_face_detection_confidence=DETECT,
-    min_face_presence_confidence=DETECT,
-    output_face_blendshapes=True,
-    output_facial_transformation_matrixes=True,
-))
+_landmarker = None  # creat la prima folosire: calea YuNet nu-l cere
+
+
+def _full_frame_landmarker():
+    global _landmarker
+    if _landmarker is None:
+        _landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(MODEL)),
+            running_mode=vision.RunningMode.IMAGE,
+            num_faces=MAX_FACES,
+            min_face_detection_confidence=DETECT,
+            min_face_presence_confidence=DETECT,
+            output_face_blendshapes=True,
+            output_facial_transformation_matrixes=True,
+        ))
+    return _landmarker
+
+
 # al doilea FaceLandmarker: o singură față pe tăietura de la YuNet
 _crop_landmarker = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
     base_options=BaseOptions(model_asset_path=str(MODEL)),
@@ -289,7 +298,7 @@ def features(cam, jpeg, stamp=None):
                               "box": box, "crop": asd_crop(gray, box), "_box_only": True})
     else:
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(pixels, cv2.COLOR_BGR2RGB))
-        result = _landmarker.detect(image)
+        result = _full_frame_landmarker().detect(image)
         matrices = result.facial_transformation_matrixes or [None] * len(result.face_landmarks)
         for marks, shapes, matrix in zip(result.face_landmarks, result.face_blendshapes, matrices):
             xs, ys = [m.x * w for m in marks], [m.y * h for m in marks]
@@ -322,22 +331,6 @@ def _fill(cam, faces):
     return out
 
 
-# --- calea veche: un singur număr pe cameră, până când serverul folosește features + scene ---
-_history = {}  # cam -> deque[(timp, deschiderea gurii feței celei mai mari)]
-
-
-def analyze(cam, jpeg):
-    """0..1: mișcarea gurii feței celei mai mari în ultima secundă, plus puțin platou."""
-    data = features(cam, jpeg)
-    now = time.monotonic()
-    history = _history.setdefault(cam, deque(maxlen=64))
-    if data["faces"]:
-        history.append((now, max(data["faces"], key=lambda f: f["size"])["open"]))
-    recent = [v for t, v in history if now - t <= 1.0]
-    talk = 0.0 if not history or now - history[-1][0] > 0.5 or len(recent) < 2 else min(1.0, (max(recent) - min(recent)) / 0.25)
-    return 0.8 * talk + 0.2 * data["scene"]
-
-
 if __name__ == "__main__":
     import sys
 
@@ -347,7 +340,6 @@ if __name__ == "__main__":
     moved = black.copy()
     moved[:, :320] = 200
     assert features(99, jpeg(moved))["scene"] > 0       # mișcare în platou
-    assert analyze(99, jpeg(black)) > 0                 # calea veche merge (platoul s-a schimbat)
     # ID-uri: fața care se mută puțin își păstrează ID-ul, una nouă primește altul
     a, b = {"x": 0.3, "y": 0.5}, {"x": 0.7, "y": 0.5}
     track(7, [a, b])

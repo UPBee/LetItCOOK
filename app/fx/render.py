@@ -6,14 +6,16 @@ Ordine: lost (zoom) -> blur -> logo -> sticker -> caption -> bleep.
 Test: .venv/bin/python -m fx.render
 """
 import os
+import threading
 import time
-import unicodedata
+from collections import OrderedDict
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from . import logos, timeline
+from .words import fold
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -24,13 +26,18 @@ KINDS = {"lost", "blur", "logo", "sticker", "caption", "bleep"}
 FONTS = ["DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
          "/System/Library/Fonts/Supplemental/Arial Bold.ttf", "/Library/Fonts/Arial Bold.ttf",
          "C:/Windows/Fonts/arialbd.ttf"]
-EMOJI = {"😂": "LOL", "🤣": "LOL", "👍": "+1", "👏": "clap", "🔥": "fire"}  # fontul nu are emoji
+EMOJI = {"😂": "LOL", "🤣": "LOL", "👍": "+1", "👏": "clap", "🔥": "fire", "😮": "wow", "💰": "$"}  # fallback text: fontul nu are emoji
+EMOJI_DIR = Path(__file__).parent / "assets" / "emoji"   # Twemoji 72px (CC-BY 4.0), numit după codepoint
+EMOJI_SIZE = 160   # px: 72 mărit cu INTER_CUBIC, ca să nu fie pixelat pe cadre mari
+CACHE_MAX = 64     # cadre randate ținute (mai mulți privitori cer același cadru)
 ZOOM = 1.0       # lost: zoom final = 1 + ZOOM (2x)
 FADE = 0.25      # logo/sticker: intrare/ieșire, secunde
 _fonts = {}
 _pngs = {}
 _outl = {}
 _last_err = 0.0
+_cache = OrderedDict()
+_cache_lock = threading.Lock()
 GROUPS = {"caption": "captions", "blur": "censor", "bleep": "censor", "lost": "edits", "logo": "edits", "sticker": "edits"}
 enabled = {g: g not in os.environ.get("FX_OFF", "").replace(" ", "").split(",") for g in ("captions", "censor", "edits")}
 
@@ -50,7 +57,7 @@ def _font(size):
 
 
 def _ascii(s):
-    return unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
+    return fold(s, False).encode("ascii", "ignore").decode()
 
 
 def _width(text, size):
@@ -155,9 +162,26 @@ def _pop(e, t):
     return 0.5 + 0.5 * (1 + 2.70158 * u ** 3 + 1.70158 * u ** 2)
 
 
+def _emoji(text):
+    """BGRA din assets/emoji/<codepoint>.png sau None (atunci rămâne insigna text)."""
+    k = "e:" + text
+    if k not in _pngs:
+        cps = "-".join(f"{ord(c):x}" for c in text.replace("\ufe0f", ""))
+        f = EMOJI_DIR / f"{cps}.png"
+        img = cv2.imread(str(f), cv2.IMREAD_UNCHANGED) if f.exists() else None
+        if img is not None and img.ndim == 3 and img.shape[2] == 4:
+            img = cv2.resize(img, (EMOJI_SIZE, EMOJI_SIZE), interpolation=cv2.INTER_CUBIC)
+        else:
+            img = None
+        _pngs[k] = img
+    return _pngs[k]
+
+
 def _loaded_png(e):
     """BGRA pentru event: data['png'] sau logo-ul brandului."""
     d = e["data"]
+    if not d.get("png") and not d.get("brand") and d.get("text"):  # sticker emoji -> Twemoji PNG
+        return _emoji(d["text"])
     if d.get("png"):
         if d["png"] not in _pngs:  # cache simplu pe cale
             img = cv2.imread(str(d["png"]), cv2.IMREAD_UNCHANGED)
@@ -262,9 +286,22 @@ def apply(jpeg, cam, t, quality=88):
         events = [e for e in timeline.at(cam, t) if e["kind"] in KINDS and enabled[GROUPS[e["kind"]]]]
         if not events:
             return jpeg
+        # cheia: bytes-ul cadrului + cam + t + semnătura evenimentelor (timeline.py nu are versiune)
+        key = (jpeg, cam, t, quality, tuple((e["id"], e["t1"]) for e in events))
+        with _cache_lock:
+            if key in _cache:
+                _cache.move_to_end(key)
+                return _cache[key]
         img = cv2.imdecode(np.frombuffer(jpeg, np.uint8), cv2.IMREAD_COLOR)
         ok, buf = cv2.imencode(".jpg", _draw(img, events, t), [cv2.IMWRITE_JPEG_QUALITY, quality])
-        return buf.tobytes() if ok else jpeg
+        if not ok:
+            return jpeg
+        out = buf.tobytes()
+        with _cache_lock:
+            _cache[key] = out
+            while len(_cache) > CACHE_MAX:
+                _cache.popitem(last=False)
+        return out
     except Exception as err:  # niciodată nu stricăm fluxul live
         if time.monotonic() - _last_err > 10:
             _last_err = time.monotonic()
@@ -310,8 +347,10 @@ if __name__ == "__main__":
         apply(jpeg, 0, t0 + 9)
     ms0 = (time.perf_counter() - s) / n * 1000
     print(f"{ms:.1f} ms/frame all effects, {ms0:.3f} ms no events")
-    prev = Path("/tmp/claude-1000/s/293033130241/scratchpad/fx_render_preview.jpg")
-    prev.parent.mkdir(parents=True, exist_ok=True)
-    prev.write_bytes(out)
+    if os.environ.get("FX_PREVIEW"):  # doar la cerere
+        Path(os.environ["FX_PREVIEW"]).write_bytes(out)
+    assert apply(jpeg, 0, t) is apply(jpeg, 0, t)  # a doua cerere vine din cache
+    assert _emoji("😂") is not None and _emoji("🤷") is None and _emoji("😂").shape[:2] == (EMOJI_SIZE, EMOJI_SIZE)
+    assert fold("Ăș", False) == "As"
     timeline.clear()
     print("ok")

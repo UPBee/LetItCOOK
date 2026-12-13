@@ -9,7 +9,6 @@ câștigul total cel mai mare, cu reguli „moi” (EditIQ 2025, Hu & Huang 2024
 Interfața e cea din montage.Editor / montage.refine, ca serverul să schimbe doar importul.
 Test: python3 -m ai.edit
 """
-import math
 from collections import deque
 
 import numpy as np

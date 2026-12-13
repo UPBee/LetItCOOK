@@ -2,7 +2,7 @@
 
 python -m fx.replay <video sau folder> [-o out.mp4] [--seconds N] [--cam 1] [--model base]
 Ceas inventat: t = T0 + timpul cadrului. Fețe ~10 fps, mâini/NSFW ~5 fps, cuvintele ajung în motor cu 4 s întârziere
-(ca Whisper live), apoi fiecare cadru se desenează cu render.draw; bip de 1 kHz peste înjurături dacă PyAV e prezent.
+(ca Whisper live), apoi fiecare cadru se desenează cu render.draw; bip (fx.bleep, 1 kHz, aliniat pe cuvânt) peste înjurături dacă PyAV e prezent.
 Un singur proces, pe rând (Whisper, apoi analiza, apoi desenul): merge în ~1-2 GB.
 """
 import argparse
@@ -70,13 +70,8 @@ def transcribe(audio, rate, t0, cam, model):
 
 
 def beep_audio(audio, rate, T0):
-    out = audio.copy()
-    for e in timeline.recent(1e6):
-        if e["kind"] == "bleep":
-            a, b = max(0, int((e["t0"] - T0 - .05) * rate)), min(len(out), int((e["t1"] - T0 + .05) * rate))
-            if b > a:
-                out[a:b] = (np.sin(2 * np.pi * 1000 * np.arange(b - a) / rate) * 9000).astype(np.int16)
-    return out
+    from . import bleep
+    return bleep.apply(audio, rate, [(e["t0"] - T0, e["t1"] - T0) for e in timeline.recent(1e6) if e["kind"] == "bleep"], align=True)
 
 
 def mux(video, audio, rate, dest):
