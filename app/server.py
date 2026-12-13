@@ -4,6 +4,7 @@ Rulare: python3 server.py   (contractul API e în PLAN.md)
 """
 import json
 import mimetypes
+import multiprocessing
 import os
 import shutil
 import socket
@@ -39,12 +40,24 @@ except ImportError as e:
     if e.name != "rtc":
         print("WebRTC e oprit, lipsește:", e.name)
 
+try:  # efecte live (fx/): dacă lipsesc dependențele sau FX=0, serverul merge fără ele
+    if os.environ.get("FX", "1") == "0":
+        raise ImportError("FX=0")
+    from fx import engine as fx_engine, render as fx_render, timeline as fx_timeline, transcribe as fx_transcribe
+except Exception as e:
+    fx_engine = fx_render = fx_timeline = fx_transcribe = None
+    FX_OFF = repr(e)
+else:
+    FX_OFF = None
+
 ROOT = Path(__file__).parent
 HOST = os.environ.get("HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8443"))
 MAX_FRAME = 2_000_000
 STALE_MS = 3000
 FACE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 4))  # lăsăm loc pentru video și server
+FX_WORKERS = max(1, int(os.environ.get("FX_WORKERS", "2")))
+FX_FPS = float(os.environ.get("FX_FPS", "5"))  # analize fx pe secundă pe cameră
 ANALYSIS_FPS = float(os.environ.get("ANALYSIS_FPS", "10"))  # analize pe secundă pe cameră; mai des doar ardea procesorul
 
 
@@ -99,15 +112,22 @@ muted = set()     # camere despre care am avertizat deja
 silent_since = {} # id -> de când vine doar volum 0
 
 
-def frame_at(cam):
-    """Cel mai nou cadru mai vechi de `delay`, ca toate camerele să arate același moment."""
+def frame_and_time(cam):
+    """Ca frame_at, dar cu momentul filmării (ceasul efectelor): (jpeg, taken) sau None."""
     c = cameras.get(cam)
     if not c:
         return None
     target = time.monotonic() - delay
     with lock:
         frames = list(c["frames"])
-    return next((jpeg for taken, jpeg in reversed(frames) if taken <= target), frames[0][1])
+    taken, jpeg = next(((t, j) for t, j in reversed(frames) if t <= target), frames[0])
+    return jpeg, taken
+
+
+def frame_at(cam):
+    """Cel mai nou cadru mai vechi de `delay`, ca toate camerele să arate același moment."""
+    found = frame_and_time(cam)
+    return found[0] if found else None
 
 
 def jpeg_size(jpeg):
@@ -222,6 +242,12 @@ def ingest_audio(cam, samples, sample_rate, taken):
             asd.add_audio(cam, taken, samples, sample_rate)
     except Exception:
         pass
+    if fx_transcribe:  # Whisper: doar pune în coadă, firul lui reeșantionează
+        try:
+            if fx_transcribe.available():
+                fx_transcribe.add_audio(cam, taken, samples, sample_rate)
+        except Exception:
+            pass
     with lock:
         # Fără maxlen în timpul REC: durata audio trebuie să fie egală cu durata video.
         # În rest păstrăm ultimele `delay` secunde: primele cadre ale unei înregistrări sunt de atunci.
@@ -390,7 +416,7 @@ def analyze_faces():
 
     # câte un proces per grup de camere: o cameră ajunge mereu la același, care îi ține istoricul
     workers = [worker() for _ in range(FACE_WORKERS)]
-    done, running, last = {}, {}, {}
+    done, running, last, jpeg_of = {}, {}, {}, {}  # jpeg_of: dimensiunea cadrului trimis, pentru fx
     while True:
         now = time.monotonic()
         with lock:
@@ -409,11 +435,21 @@ def analyze_faces():
             except RuntimeError:  # serverul se oprește
                 return
             done[cam], last[cam] = stamp, now
+            jpeg_of[cam] = jpeg
         for cam, (job, stamp, pool) in list(running.items()):
             if job.done():
                 del running[cam]
                 try:
-                    value = scene.add(cam, stamp, job.result())  # stamp = când a sosit cadrul, ca și sunetul
+                    result = job.result()
+                    if fx_engine:  # coordonatele fețelor sunt în cadrul redus la lățimea WORK
+                        try:
+                            from ai.face import WORK
+                            size = jpeg_size(jpeg_of.get(cam) or b"") or (WORK, WORK)
+                            fw = min(size[0], WORK)
+                            fx_engine.on_faces(cam, stamp, result, fw, round(size[1] * fw / size[0]))
+                        except Exception as e:
+                            print("fx.on_faces:", repr(e))
+                    value = scene.add(cam, stamp, result)  # stamp = când a sosit cadrul, ca și sunetul
                     wide_guess = next(iter(scene.wide_cams()), None)
                 except BrokenProcessPool:
                     slot = cam % len(workers)
@@ -428,6 +464,53 @@ def analyze_faces():
                     continue
                 with lock:
                     faces[cam] = value
+        time.sleep(0.01)
+
+
+def _fx_analyze(cam, jpeg, stamp):
+    """Rulează în procesul worker (importul aici: MediaPipe nu se încarcă în procesul serverului)."""
+    from fx.vision import analyze
+    return analyze(cam, jpeg, stamp)
+
+
+def analyze_fx():
+    """Mâini/NSFW pe cel mai nou cadru al fiecărei camere, cel mult FX_FPS pe cameră, fără coadă."""
+    from concurrent.futures.process import BrokenProcessPool
+
+    def pool():  # spawn, nu fork: firele serverului (OpenCV în /live.jpg) pot bloca un proces copiat în mijlocul lor
+        return ProcessPoolExecutor(max_workers=FX_WORKERS, initializer=_worker_init, mp_context=multiprocessing.get_context("spawn"))
+
+    ex = pool()
+    done, running, last = {}, {}, {}
+    while True:
+        now = time.monotonic()
+        with lock:
+            new = [(cam, c["jpeg"], c["time"]) for cam, c in cameras.items()
+                   if done.get(cam) != c["time"] and now - last.get(cam, 0.0) >= 1 / FX_FPS]
+        for cam, jpeg, stamp in new:
+            if cam in running or len(running) >= FX_WORKERS:
+                continue
+            try:
+                running[cam] = ex.submit(_fx_analyze, cam, jpeg, stamp), stamp
+            except BrokenProcessPool:
+                print("[fx] procesul vision a murit, pornesc altul")
+                ex = pool()
+                continue
+            except RuntimeError:  # serverul se oprește
+                return
+            done[cam], last[cam] = stamp, now
+        for cam, (job, stamp) in list(running.items()):
+            if job.done():
+                del running[cam]
+                try:
+                    fx_engine.on_vision(cam, stamp, job.result())
+                except BrokenProcessPool:
+                    print("[fx] procesul vision a murit, pornesc altul")
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    ex = pool()
+                except Exception as e:
+                    print(f"[fx] vision, camera {cam}: {e!r}")
+                    time.sleep(1)
         time.sleep(0.01)
 
 
@@ -532,14 +615,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.download(file, mimetypes.guess_type(path)[0] or "application/octet-stream")
         if path == "/brain":
             return self.reply(regie())
+        if path == "/fx":
+            if not fx_engine:
+                return self.reply({"events": [], "status": {"off": FX_OFF}})
+            return self.reply({"events": fx_timeline.recent(30), "status": fx_engine.status()})
         if path == "/cameras":
             return self.reply(snapshot)
         if path == "/live.jpg" or path.startswith("/frame/") and path.endswith(".jpg"):
             # /live.jpg = mereu camera live; ?w=1280&q=75 dă o copie micșorată (implicit: originalul)
             cam = path[len("/frame/"):-len(".jpg")]
-            jpeg = frame_at(live) if path == "/live.jpg" else frame_at(int(cam)) if cam.isdigit() else None
-            if jpeg:
+            which = live if path == "/live.jpg" else int(cam) if cam.isdigit() else None
+            found = frame_and_time(which) if which is not None else None
+            if found:
+                jpeg, taken = found
                 query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+                if fx_render and query.get("fx") != "0":  # efectele se desenează pe original, înainte de micșorare
+                    jpeg = fx_render.apply(jpeg, which, taken)
                 width = query.get("w", "")
                 if width.isdigit() and 64 <= int(width) < 4096:
                     quality = int(query["q"]) if query.get("q", "").isdigit() else 75
@@ -650,6 +741,23 @@ def _self_signed(cert, key):
     cert.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
 
 
+def start_fx():
+    """Pornește efectele (transcriere + mâini); o linie spune ce merge sau de ce nu."""
+    if not fx_engine:
+        return print("[fx] efecte oprite:", FX_OFF)
+    fx_engine.live = lambda: live
+    try:
+        whisper = fx_transcribe.available()
+        if whisper:
+            fx_transcribe.start(fx_engine.on_words)
+        threading.Thread(target=analyze_fx, daemon=True).start()
+    except Exception as e:
+        return print("[fx] efecte oprite:", repr(e))
+    model = os.environ.get("WHISPER_MODEL") or "small"
+    print(f"[fx] efecte pornite: vision x{FX_WORKERS} @{FX_FPS:g}fps, " +
+          (f"whisper {model}/cpu (CUDA dacă există)" if whisper else "fără transcriere (lipsește faster-whisper)"))
+
+
 def main():
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.load_cert_chain(*certificate())
@@ -658,6 +766,7 @@ def main():
         rtc.start(ingest, ingest_audio)
     for job in (analyze_faces, direct):
         threading.Thread(target=job, daemon=True).start()
+    start_fx()
     # handshake-ul se face în firul cererii, ca un telefon lent să nu blocheze restul
     server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
     ip = lan_ip()

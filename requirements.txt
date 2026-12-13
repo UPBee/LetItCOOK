@@ -6,3 +6,5 @@ scipy
 python_speech_features
 # YuNet pe CUDA (ai/face.py); pe Mac nu există, acolo rămâne OpenCV pe procesor
 onnxruntime-gpu[cuda,cudnn]; sys_platform == "win32" or sys_platform == "linux"
+# Subtitrări/cuvinte live (fx/transcribe.py); pe CUDA folosește ctranslate2, pe procesor modelul "small" int8
+faster-whisper
