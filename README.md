@@ -2,10 +2,17 @@
 
 <img src="site/readme/01-hero.jpg" width="100%" alt="LetItCOOK, live multi-camera editor. You film live, on every camera. The AI agent cuts between them, bleeps the swearing, blurs anything obscene and puts a brand's logo on screen the moment you say it.">
 
+<h3 align="center">LetItCOOK is a live multi-camera editor.</h3>
+<p align="center">You film live, on every camera. The AI agent cuts between them, <b>bleeps the swearing</b>, <b>blurs anything obscene</b> and <b>puts a brand's logo on screen</b> the moment you say it. When you stop, the video is done.</p>
+
+| 🎬 Live multi-cam | 🔇 Bleep | 🌫 Blur | 🏷 Logo |
+|---|---|---|---|
+| The AI director cuts to whoever is talking, while you film | Every swear word, covered live | Middle finger or nudity, blurred on the spot | Say a brand, its logo appears where you point |
+
 <p align="center">
 <a href="https://youtube.com/shorts/rZOfxIWYlhQ"><b>▶ Watch the idea</b></a> &nbsp;·&nbsp;
 <b>🎬 Live demo: coming soon</b> &nbsp;·&nbsp;
-<a href="site/LetItCOOK.pdf"><b>📄 PDF</b></a>
+<a href="site/LetItCOOK.pdf"><b>📄 Presentation (PDF)</b></a>
 </p>
 
 <a href="https://youtube.com/shorts/rZOfxIWYlhQ"><img src="site/readme/02-idea.jpg" width="100%" alt="The idea. The show ended. The suffering didn't. Files arrive, audio drifts, timelines multiply. What if post-production started before production ended? Click to watch the idea on YouTube."></a>
