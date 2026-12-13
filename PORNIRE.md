@@ -1,6 +1,6 @@
 # Pornire și instalare
 
-Pentru echipă: cum pornim PatriCut pentru demo. Tot codul e în `app/`; comenzile de mai jos se dau din rădăcina repo-ului. Prezentarea proiectului e în `README.md`; planul și contractul API în `PLAN.md`.
+Pentru echipă: cum pornim LetItCOOK pentru demo. Tot codul e în `app/`; comenzile de mai jos se dau din rădăcina repo-ului. Prezentarea proiectului e în `README.md`; planul și contractul API în `PLAN.md`.
 
 ## Pornire
 

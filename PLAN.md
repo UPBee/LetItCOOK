@@ -90,7 +90,7 @@ def choose(scores: dict[int, float], current: int | None, now: float) -> int | N
 Prima dată (Claudiu pune `claudiu` în loc de `frantu`):
 
 ```bash
-git clone https://github.com/clenci21/hackstage-hackathon.git
+git clone https://github.com/UPBee/LetItCOOK.git
 cd hackstage-hackathon
 git switch -c frantu
 ```
