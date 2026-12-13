@@ -1,7 +1,7 @@
 """Imaginile din README.md: fiecare secțiune a site-ului (site/index.html), fotografiată cu Chrome.
 
 GitHub nu aplică stilurile unei pagini în README, deci README-ul e făcut din aceste imagini.
-Rulați după ce schimbați site-ul:  python site/readme/make.py   (cere Google Chrome și opencv-python)
+Rulați după ce schimbați site-ul:  python site/readme/make.py   (cere Google Chrome, opencv-python și Pillow); face și site/LetItCOOK.pdf
 """
 import functools, http.server, json, os, re, shutil, subprocess, sys, tempfile, threading
 from pathlib import Path
@@ -44,6 +44,16 @@ def main():
         cv2.imwrite(str(out), page[top:bottom], [cv2.IMWRITE_JPEG_QUALITY, 84])
         print(out.relative_to(SITE.parent), page[top:bottom].shape[1], "x", page[top:bottom].shape[0])
     httpd.shutdown()
+    pdf(sorted(HERE.glob("[0-9][0-9]-*.jpg")))
+
+
+def pdf(images):
+    """Aceleași secțiuni, câte una pe pagină: site/LetItCOOK.pdf (de trimis sau de prezentat fără internet)."""
+    from PIL import Image
+    pages = [Image.open(p).convert("RGB") for p in images]
+    out = SITE / "LetItCOOK.pdf"
+    pages[0].save(out, save_all=True, append_images=pages[1:], resolution=144, quality=84)
+    print(out.relative_to(SITE.parent), len(pages), "pagini", f"{out.stat().st_size / 1e6:.1f} MB")
 
 
 if __name__ == "__main__":
