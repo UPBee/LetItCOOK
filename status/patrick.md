@@ -1,17 +1,23 @@
-# patrick (AI / vorbitor activ)
-Branch `patrick`:
-- `ai/face.py`: detector YuNet + corecție de lumină (în loc de MediaPipe pe tot cadrul); fiecare față are `box` și `crop` 224 gri.
-- `ai/asd.py` + `ai/light_asd/`: Light-ASD (audio+față) dă scor de vorbire per față; `ai/scene.py` îl folosește ca dovadă principală (câmpul `A` în `/debug/scene`), altfel regulile vechi.
-- Audio revine în decizia de vorbitor (anulează decizia de la 16:40, doar imagine). `server.py` trimite PCM-ul fiecărei camere la `asd.add_audio`.
+# patrick (AI, efecte PIVOT)
 
-## Pe Mac-ul cu serverul
-1. `git fetch && git switch patrick`
-2. În `.venv314`: `pip install -r requirements.txt` (torch CPU/MPS)
-3. Repornește `server.py`; telefoanele pe WebRTC: `/join` (wide: `/join?wide=1`)
-4. Verifică `/debug/scene`: `A` trebuie să fie număr, nu `null`.
+Branch `patrick`, ultimul commit a954148. Nu e încă pe `main`.
 
-## Replay pe o filmare (fără telefoane)
-`python -m ai.replay recordings/<folder> [--fps 10] [--seconds N]` (folder cu `cam*.mp4` + `audio_cam*.wav`, sau un video simplu). Printează la 0,5 s fețele, p, A, vorbește, scorul camerei, apoi sumar.
+## Ce e gata
+- `app/fx/`: strat de efecte peste `/live.jpg`, cu bufferul de 5 s.
+  - `vision.py`: mâini cu MediaPipe (deget mijlociu, arătat cu degetul, 👍) și NudeNet.
+  - `transcribe.py`: faster-whisper în română. Pe CUDA folosește large-v3-turbo, pe CPU base.
+  - `words.py`: înjurături în română, branduri, declanșatoare.
+  - `engine.py`: transformă detecțiile în evenimente. `timeline.py` le păstrează, `render.py` le desenează.
+  - `logos.py`: DB SQLite cu 21 de branduri (10 cu logo real). Import: `python -m fx.logos import <img> <brand> "<Nume>" alias1,alias2`.
+  - `bleep.py`: beep de 1 kHz generat în cod.
+  - `replay.py`: efectele pe un video, offline.
+- Exportul are și formate cu efecte: `final_fx.mp4`, `captions.srt`, `audio_fx.wav`, `recording_fx.zip`.
+- Butoane: Captions, Censor, Edits (`POST /fx`, `FX_OFF`). `FX=0` oprește tot stratul.
 
-## Fallback
-`DETECTOR = "mediapipe"` în `ai/face.py`, sau dezinstalează torch: revine comportamentul vechi (A = None).
+## Limite cunoscute
+- Pe CPU, Whisper base vine cu ~7,5 s în urmă (max ~14 s). Live, subtitrările și beep-ul vin târziu. Exportul așteaptă 12 s (`FX_TAIL`).
+- Prinde 6-8 din 8 înjurături pe voce sintetică. „coaie” nu e prins.
+- Netestat: imagini reale, GPU, telefoane după pivot, butoanele în browser.
+
+## Pornire
+`pip install -r requirements.txt`, apoi `python app/server.py`. La pornire apare rândul `[fx]` cu modelul și fps-ul.
