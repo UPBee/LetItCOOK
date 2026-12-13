@@ -36,11 +36,27 @@ class Tone(AudioStreamTrack):
         return out
 
 
+def test_video_clock():
+    st = [None, 0.0]
+    out = []
+    for i in range(30):  # pts constant la 1/30 s, sosire în rafale de 10 cadre
+        arrival = 100 + (i // 10) * 10 / 30
+        out.append((rtc.video_clock(st, arrival, i / 30), arrival))
+    assert all(t <= a + 1e-9 for t, a in out), "taken depășește sosirea"
+    gaps = [b[0] - a[0] for a, b in zip(out[10:], out[11:])]  # prima rafală încă ancorează epoca
+    assert all(abs(g - 1 / 30) < 1e-9 for g in gaps), "cadre neuniforme"
+    assert all((i + 1) / 30 - i / 30 >= 0.8 / rtc.FPS for i in range(100000)), "limitatorul aruncă cadre la 30 fps"
+    before = rtc.video_clock(st, 200, 5.0)
+    assert rtc.video_clock(st, 200.1, 1.0) == 200.1, "pts înapoi trebuie să reseteze epoca"
+    assert before <= 200
+
+
 async def main():
+    test_video_clock()
     got = []
     audio = []
     rtc.start(
-        lambda cam, jpeg, level, rtt: got.append((time.monotonic(), cam, jpeg, level, rtt)),
+        lambda cam, jpeg, level, rtt, taken=None: got.append((time.monotonic(), cam, jpeg, level, rtt)),
         lambda cam, samples, rate, taken: audio.append((cam, samples, rate, taken)),
     )
 

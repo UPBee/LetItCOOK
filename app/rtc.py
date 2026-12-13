@@ -107,23 +107,70 @@ def _encode(frame):
     return jpeg.tobytes() if ok else None
 
 
+def video_clock(state, arrival, pts):
+    """Ora filmării dintr-un pts: epoca = minimul (sosire - pts), deci pachetul cel mai puțin întârziat ancorează ceasul.
+    state = [epoca, ultimul pts]; resetat la pts înapoi sau salt > 2 s (stream nou / telefon reconectat)."""
+    offset = arrival - pts
+    if state[0] is None or pts < state[1] or offset - state[0] > 2.0:
+        state[0] = offset
+    state[0] = min(state[0], offset)
+    state[1] = pts
+    return state[0] + pts
+
+
 async def _video(cam, track):
-    last = 0.0
+    clock = [None, 0.0]
+    last_pts = -1e9      # limitatorul de FPS merge pe ceasul media, nu pe sosire
+    sent = -1e9          # ultimul cadru livrat (ordine pts)
+    busy = 0             # codări în zbor pentru camera asta
+    tasks = set()        # bucla ține doar referințe slabe la task-uri
+    stat = {"in": 0, "out": 0, "drop": 0, "gap": 0.0, "t": time.monotonic()}
+
+    async def encode(frame, taken):
+        nonlocal sent, busy
+        try:
+            jpeg = await _loop.run_in_executor(None, _encode, frame)
+        finally:
+            busy -= 1
+        if jpeg and taken > sent:  # unul vechi care termină târziu se aruncă, nu se reordonează
+            if sent > -1e8:
+                stat["gap"] = max(stat["gap"], taken - sent)
+            sent = taken
+            stat["out"] += 1
+            total, count = _audio.get(cam, (0.0, 0))
+            _audio[cam] = [0.0, 0]
+            level = (total / count) ** 0.5 if count else 0.0
+            _on_frame(cam, jpeg, level, 0.0, taken=taken)  # shortcut: rtt 0, aiortc nu îl dă pe partea de primire
+        elif jpeg:
+            stat["drop"] += 1
+
     while True:
         try:
             frame = await track.recv()  # citim tot, ca să nu se adune întârziere
         except MediaStreamError:
             return
         now = time.monotonic()
-        if now - last < 1 / FPS:
+        stat["in"] += 1
+        if frame.pts is None or not frame.time_base:
+            pts, taken = now, now
+        else:
+            pts = float(frame.pts * frame.time_base)
+            taken = video_clock(clock, now, pts)
+        if now - stat["t"] >= 10:
+            if stat["drop"] or stat["gap"] > 0.5:
+                print(f"camera {cam}: {stat['in'] / 10:.0f} fps primite, {stat['out'] / 10:.0f} codate, "
+                      f"{stat['drop']} aruncate, gol max {stat['gap'] * 1000:.0f} ms")
+            stat.update({"in": 0, "out": 0, "drop": 0, "gap": 0.0, "t": now})
+        if pts - last_pts < 0.8 / FPS:  # toleranță: la 30 fps rotunjirea float nu aruncă fiecare al doilea cadru
             continue
-        last = now
-        jpeg = await _loop.run_in_executor(None, _encode, frame)  # nu blocăm bucla cu codarea
-        if jpeg:
-            total, count = _audio.get(cam, (0.0, 0))
-            _audio[cam] = [0.0, 0]
-            level = (total / count) ** 0.5 if count else 0.0
-            _on_frame(cam, jpeg, level, 0.0)  # shortcut: rtt 0, aiortc nu îl dă pe partea de primire
+        if busy >= 2:
+            stat["drop"] += 1
+            continue
+        last_pts = pts
+        busy += 1
+        task = asyncio.ensure_future(encode(frame, taken))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
 
 async def _sound(cam, track):

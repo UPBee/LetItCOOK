@@ -210,7 +210,7 @@ def record_boring(now):
 recorder = Recorder(record_sources, record_audio, record_boring, begin_audio_recording, lambda: delay)
 
 
-def ingest(cam, jpeg, level, rtt, ip="webrtc"):
+def ingest(cam, jpeg, level, rtt, ip="webrtc", taken=None):
     """Un cadru nou de la o cameră, fie din POST /frame, fie din WebRTC (rtc.py)."""
     now = time.monotonic()
     with lock:
@@ -231,7 +231,7 @@ def ingest(cam, jpeg, level, rtt, ip="webrtc"):
             print(f"ATENȚIE: camera {cam} nu trimite sunet. Redeschideți pagina și permiteți microfonul.")
         old = cameras.get(cam)
         frames = old["frames"] if old else deque(maxlen=FRAME_KEEP)
-        frames.append((now - rtt / 2000, jpeg))  # momentul aproximativ al filmării
+        frames.append((taken if taken is not None else now - rtt / 2000, jpeg))  # momentul filmării (pts din rtc.py, altfel aproximat)
         smooth = rtt if not old else old["rtt"] + (rtt - old["rtt"]) * 0.2
         size = jpeg_size(jpeg)
         if old and size != old.get("size"):

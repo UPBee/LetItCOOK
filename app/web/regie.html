@@ -134,6 +134,8 @@ async function frame(id, el) {
   } catch {} finally { img.busy = false; }
 }
 
+setInterval(() => { if (!document.hidden) for (const [id, el] of tiles) frame(id, el).then(() => el._c && drawTile(el._c, el)); }, 100);
+
 function drawTile(c, el) {
   const cv = el.querySelector('canvas'), ctx = cv.getContext('2d'), b = el._img.bitmap;
   if (b) { cv.width = b.width; cv.height = b.height; ctx.drawImage(b, 0, 0); }
@@ -182,7 +184,7 @@ function updateTiles() {
       !c.faces.length ? 'nicio față găsită' :
       talking ? `<em>vorbește</em> · ${c.faces.length} ${c.faces.length === 1 ? 'față' : 'fețe'}` :
       `tace · ${c.faces.length} ${c.faces.length === 1 ? 'față' : 'fețe'}`;
-    frame(c.id, el);
+    el._c = c;
     drawTile(c, el);
   }
 }
