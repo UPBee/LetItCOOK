@@ -11,6 +11,8 @@
 |---|---|---|---|
 | The AI director cuts to whoever is talking, while you film | Every swear word, covered live | Middle finger or nudity, blurred on the spot | Say a brand, its logo appears where you point |
 
+<p align="center"><b>Live first.</b> The video is done the moment you stop. Want to edit by hand? Export <b>one ZIP with everything for Premiere Pro</b>: every camera, every microphone and the timeline with every cut in place.</p>
+
 <p align="center">
 <a href="https://youtube.com/shorts/rZOfxIWYlhQ"><b>▶ Watch the idea</b></a> &nbsp;·&nbsp;
 <b>🎬 Live demo: coming soon</b> &nbsp;·&nbsp;
@@ -27,7 +29,7 @@
 
 <img src="site/readme/06-demo.jpg" width="100%" alt="Live demo, coming soon. Cuts, bleeps, blur and logos, live.">
 
-<img src="site/readme/07-deliver.jpg" width="100%" alt="One shoot, multiple deliverables: the video, the editable Premiere / DaVinci project, the source package. Built for YouTube challenges, podcasts, artist backstage and creator shows.">
+<img src="site/readme/07-deliver.jpg" width="100%" alt="Live first. Export anything after: the live video, a Premiere Pro ZIP with every camera, microphone and cut, or DaVinci / EDL for other editors.">
 
 <img src="site/readme/08-team.jpg" width="100%" alt="Team: Victor, Claudiu, Patrick, Frantu. We don't replace editors. We replace their nightmares.">
 
